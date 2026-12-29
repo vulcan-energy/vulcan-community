@@ -31,8 +31,8 @@ const diagram = (id: string, ...parts: string[]): Record<string, FieldHelpLinks>
 export const FIELD_HELP: Readonly<Record<string, FieldHelpLinks>> = {
   // A blank floor area: which system heats what (method note `epc-service-areas`).
   heated_floor_area: { guide: '/docs/hem-epc-assumptions#heating-and-hot-water-existing-building' },
-  'Bay:*': { guide: '/docs/hem-epc-guide#bay-windows-and-conservatories' },
-  'Conservatory:*': { guide: '/docs/hem-epc-guide#bay-windows-and-conservatories' },
+  'Bay:*': { guide: '/docs/build-geometry-section-guide#set-up-a-bay-window-or-conservatory' },
+  'Conservatory:*': { guide: '/docs/build-geometry-section-guide#set-up-a-bay-window-or-conservatory' },
   'Dormer:*': { guide: '/docs/hem-epc-guide#dormers' },
   'Global:_vulcan_ui_distant_shading_band': { guide: '/docs/hem-epc-guide#distant-shading' },
   'Global:_vulcan_ui_distant_shading_roof': { guide: '/docs/hem-epc-guide#distant-shading' },
@@ -58,6 +58,9 @@ export const FIELD_HELP: Readonly<Record<string, FieldHelpLinks>> = {
   ...diagram('thermal-bridge-junctions', 'ThermalBridgeLinear:length', 'ThermalBridgeLinear:linear_thermal_transmittance',
     'ThermalBridgeLinear:junction_type'),
 };
+
+/** A bay's or a conservatory's guide on an existing building, which HEM:EPC takes in simple shapes only. */
+export const EXISTING_PART_GUIDE: GuidePath = '/docs/hem-epc-guide#bay-windows-and-conservatories';
 
 /** The panels whose title opens help. */
 export const PANEL_HELP = {
@@ -89,12 +92,12 @@ export const PANEL_HELP = {
   'bay-part': {
     lead: 'Change the selected bay window.',
     text: 'Enter its sizes and choices. Vulcan draws its elements from them.',
-    guide: '/docs/hem-epc-guide#bay-windows-and-conservatories',
+    guide: '/docs/build-geometry-section-guide#set-up-a-bay-window-or-conservatory',
   },
   'conservatory-part': {
     lead: 'Change the selected conservatory.',
     text: 'Enter its sizes and choices. Vulcan draws its elements from them.',
-    guide: '/docs/hem-epc-guide#bay-windows-and-conservatories',
+    guide: '/docs/build-geometry-section-guide#set-up-a-bay-window-or-conservatory',
   },
   file: {
     lead: 'Name and save the model.',
@@ -130,6 +133,11 @@ export const PANEL_HELP = {
     lead: 'Label the rooms of the zone.',
     text: 'Vulcan finds the room footprints from the walls. Give each room its type. The living room area comes from these labels.',
     guide: '/docs/build-geometry-section-guide#label-the-rooms-in-space-labeller',
+  },
+  'thermal-bridge-junction': {
+    lead: 'Calculate the ψ value of this junction.',
+    text: 'Compare the drawing with your construction detail, then choose Solve. The website guide lists the steps, and the mouse and keyboard controls.',
+    guide: '/docs/thermal-bridges-guide#calculate-the-value-of-one-junction',
   },
 } as const satisfies Record<string, PanelHelp>;
 

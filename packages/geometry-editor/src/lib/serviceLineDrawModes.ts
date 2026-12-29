@@ -2,14 +2,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { roundToTwoDecimals } from '../geometry/constants';
-import type { ElementType } from '../geometry/types';
+import type { Element, ElementType, ThermalBridgeLinear } from '../geometry/types';
 import type { DrawMode } from '../hooks/useDrawingMode';
 import {
-  DEFAULT_THERMAL_BRIDGE_VERTICAL_RISE_M,
+  THERMAL_BRIDGE_PLAN_LEN_EPS_M,
+  computeThermalBridgeLinearRunLengthM,
   inferThermalBridgeLineModeFromCoordinates,
-  normalizeThermalBridgeLineCoordinatesForMode,
+  resolveThermalBridgeLineMode,
 } from './thermalBridgeLinearGeometry';
-import type { TbLineMode } from './thermalBridgeLineMode';
+import { readExplicitTbLineMode, type TbLineMode } from './thermalBridgeLineMode';
 
 export const SERVICE_LINE_ELEMENT_TYPES = [
   'ThermalBridgeLinear',
@@ -43,18 +44,45 @@ export function serviceLineShapeValueForMode(mode: TbLineMode): 'tb-plan-line' |
   return 'tb-plan-line';
 }
 
-export function inferServiceLineModeFromCoordinates(
-  coordinates: Array<{ x: number; y: number; z: number }> | undefined,
-): TbLineMode {
-  return inferThermalBridgeLineModeFromCoordinates(coordinates);
+type ServiceLine = Pick<Element, 'type' | 'coordinates' | 'extra_json'>;
+
+/** Both ends at one point: nobody gave the line a length. */
+export const serviceLineHasNoRun = (coordinates: Element['coordinates'] | undefined): boolean =>
+  coordinates?.length === 2 && computeThermalBridgeLinearRunLengthM(coordinates) < THERMAL_BRIDGE_PLAN_LEN_EPS_M;
+
+/**
+ * A line's shape. A duct or a pipe takes it from its coordinates, where they show it: a line with no length, and a
+ * level one made sloping, keep the shape that the assessor chose (`_tb_line_mode`).
+ */
+export function resolveServiceLineMode(line: ServiceLine): TbLineMode {
+  if (line.type === 'ThermalBridgeLinear') return resolveThermalBridgeLineMode(line as ThermalBridgeLinear);
+  const drawn = inferThermalBridgeLineModeFromCoordinates(line.coordinates);
+  const chosen = readExplicitTbLineMode(line.extra_json);
+  if (serviceLineHasNoRun(line.coordinates)) return chosen ?? drawn;
+  return drawn === 'plan' && chosen === 'slope' ? 'slope' : drawn;
 }
 
-export function normalizeServiceLineCoordinatesForMode(
-  coordinates: Array<{ x: number; y: number; z: number }> | undefined,
-  mode: TbLineMode,
-): Array<{ x: number; y: number; z: number }> | undefined {
-  return normalizeThermalBridgeLineCoordinatesForMode(coordinates, mode);
+/** Whether the height at line end is a value of its own. A sloping line with no length has none yet: a second height alone would read as its length. */
+export const serviceLineHasEndHeight = (line: ServiceLine): boolean => {
+  const mode = resolveServiceLineMode(line);
+  return mode === 'vertical' || (mode === 'slope' && !serviceLineHasNoRun(line.coordinates));
+};
+
+/** Whether that height is still to be given: both ends are at one height. */
+export const serviceLineLacksEndHeight = (line: ServiceLine): boolean =>
+  serviceLineHasEndHeight(line) && line.coordinates?.length === 2 && line.coordinates[0]!.z === line.coordinates[1]!.z;
+
+/** The line with one end at height `z`. While the other height is not a value of its own, the whole line moves: a start height gives no length. */
+export function setServiceLineEndHeight(line: ServiceLine, end: 0 | 1, z: number): Element['coordinates'] {
+  const whole = !serviceLineHasEndHeight(line) || (end === 0 && serviceLineLacksEndHeight(line));
+  return line.coordinates.map((point, index) => (whole || index === end ? { ...point, z: roundToTwoDecimals(z) } : { ...point }));
 }
+
+/** Asks for the rise of a sloping line that has both ends at one height: its length is not known without it. */
+export const missingRiseMessage = (line: ServiceLine): string | null =>
+  resolveServiceLineMode(line) === 'slope' && serviceLineLacksEndHeight(line)
+    ? 'Enter a height at line end that differs from the start, or choose the Plan shape.'
+    : null;
 
 export function getServiceLineLengthFromCoordinates(
   coordinates: Array<{ x: number; y: number; z: number }> | undefined,
@@ -101,37 +129,15 @@ export function applyServiceLinePlanLengthToCoordinates(
   ];
 }
 
+/** The line as drawn, level: a click gives no height, so a vertical line (one point) has no length and a sloping one no rise until the assessor enters it. */
 export function createServiceLineCoordinates(
   start: { x: number; y: number },
   end: { x: number; y: number },
   physicalZ: number,
-  mode: TbLineMode,
 ): Array<{ x: number; y: number; z: number }> {
-  const z = roundToTwoDecimals(physicalZ);
-  if (mode === 'vertical') {
-    return [
-      { x: roundToTwoDecimals(start.x), y: roundToTwoDecimals(start.y), z },
-      {
-        x: roundToTwoDecimals(start.x),
-        y: roundToTwoDecimals(start.y),
-        z: roundToTwoDecimals(z + DEFAULT_THERMAL_BRIDGE_VERTICAL_RISE_M),
-      },
-    ];
-  }
-
-  if (mode === 'slope') {
-    return [
-      { x: roundToTwoDecimals(start.x), y: roundToTwoDecimals(start.y), z },
-      {
-        x: roundToTwoDecimals(end.x),
-        y: roundToTwoDecimals(end.y),
-        z: roundToTwoDecimals(z + DEFAULT_THERMAL_BRIDGE_VERTICAL_RISE_M),
-      },
-    ];
-  }
-
-  return [
-    { x: roundToTwoDecimals(start.x), y: roundToTwoDecimals(start.y), z },
-    { x: roundToTwoDecimals(end.x), y: roundToTwoDecimals(end.y), z },
-  ];
+  return [start, end].map(({ x, y }) => ({
+    x: roundToTwoDecimals(x),
+    y: roundToTwoDecimals(y),
+    z: roundToTwoDecimals(physicalZ),
+  }));
 }

@@ -299,7 +299,7 @@ describe("GlobalSettingsModal ψ file choice", () => {
     fireEvent.keyDown(name, { key: "Enter" });
     await waitFor(() => expect(store.getState().junctionPsiDefaultsPath).toBe(`${DIR}/loft_study.csv`));
     expect(written[`${DIR}/loft_study.csv`]).toContain("E5,0.32");
-    expect(screen.queryByRole("textbox", { name: "Name of the new ψ file" })).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "Name of the new ψ file" })).toBeNull());
   });
 
   it("names the bad lines of a chosen file, and says when the file is gone or Vulcan cannot read it", async () => {

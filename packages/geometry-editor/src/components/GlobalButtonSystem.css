@@ -600,85 +600,48 @@ button.global-button.global-button--primary:hover:not(:disabled, [aria-disabled=
   border-color: var(--border-medium);
 }
 
-/* Thermal bridge junction modal — one compact row (Solve / Adopt / name / Save / Load) */
-/* Toolbar sits above the junction canvas (Solve / Adopt / preset / Save / Load) */
+/* Thermal bridge junction window: the one row above the drawing, in the order of the work. */
 .junction-toolbar-row {
   --junction-toolbar-h: 32px;
-  --junction-toolbar-radius: 8px;
-  --junction-toolbar-pad-x: 12px;
-  --junction-toolbar-font: 12px;
   display: flex;
-  flex-direction: row;
+  /* At a high zoom the row wraps, so that its result and buttons stay in view. */
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding-bottom: 10px;
   flex-shrink: 0;
   min-width: 0;
-  overflow-x: auto;
 }
 
-/* On a narrow window, or at a high zoom, the row wraps, so that its result and buttons stay in view. */
-@media (min-width: 1000px) {
-  .junction-toolbar-row--one-line {
-    flex-wrap: nowrap;
-  }
+.junction-toolbar-label {
+  font-size: 12px;
+  color: var(--text-secondary);
 }
 
-/* global-button row actions — same box as Save (.btn) and the preset input */
+.junction-start-from {
+  /* The list takes less only where the row has no room for it, as at a window of 1000 px. */
+  flex: 1 1 136px;
+  min-width: 0;
+  max-width: 236px;
+}
+
+.junction-start-from button[aria-haspopup] {
+  height: var(--junction-toolbar-h) !important;
+}
+
+.junction-toolbar-status {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 .junction-toolbar-row button.junction-toolbar-action-btn.global-button {
   height: var(--junction-toolbar-h);
-  min-height: var(--junction-toolbar-h);
-  max-height: var(--junction-toolbar-h);
   box-sizing: border-box;
-  padding: 0 var(--junction-toolbar-pad-x) !important;
-  font-size: var(--junction-toolbar-font);
+  padding: 0 10px !important;
+  font-size: 12px;
   font-weight: 500;
   line-height: 1;
-  border-radius: var(--junction-toolbar-radius) !important;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  border-radius: 8px !important;
   flex-shrink: 0;
-}
-
-.junction-toolbar-row .junction-preset-name-input {
-  width: 140px;
-  min-width: 96px;
-  max-width: min(200px, 28vw);
-  flex: 0 0 auto;
-  box-sizing: border-box;
-  margin: 0;
-  height: var(--junction-toolbar-h) !important;
-  min-height: var(--junction-toolbar-h) !important;
-  max-height: var(--junction-toolbar-h) !important;
-  padding: 0 10px !important;
-  font-size: var(--junction-toolbar-font) !important;
-  font-weight: 500;
-  line-height: 1 !important;
-  border-radius: var(--junction-toolbar-radius) !important;
-  flex-shrink: 0;
-}
-
-/* Save uses `.btn` / `.btn-small` (pill radius + min-height) — force same chrome as global-button row */
-.junction-toolbar-row .junction-preset-save-button.save-button {
-  min-width: 96px !important;
-  width: auto !important;
-  max-width: none !important;
-  height: var(--junction-toolbar-h) !important;
-  min-height: var(--junction-toolbar-h) !important;
-  max-height: var(--junction-toolbar-h) !important;
-  padding: 0 var(--junction-toolbar-pad-x) !important;
-  border-radius: var(--junction-toolbar-radius) !important;
-  font-size: var(--junction-toolbar-font) !important;
-  flex-shrink: 0;
-}
-
-.junction-toolbar-row .junction-preset-save-button.save-button .save-button-content {
-  gap: 6px;
-}
-
-.junction-toolbar-row .junction-preset-save-button.save-button .save-button-text {
-  font-size: var(--junction-toolbar-font);
-  font-weight: 500;
 }

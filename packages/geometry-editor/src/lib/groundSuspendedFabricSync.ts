@@ -731,8 +731,8 @@ export function followGroundFabricOnEdit<
  * A saved ground floor's exposed perimeter that is not marked as typed takes the length of the outside walls round the
  * floor (walls to an unheated space included), on open, with a line. Every build marks one that a user types, and before the mark each edit of the floor put the
  * outline over a typed one: any other is the drawing's, as an earlier build counted it (the whole outline, a party wall or
- * the edge to another floor included), left it after an edit, or saved 0 m as a blank. One stays where the part of the
- * outline that no wall gives can explain it (to 0.1 m), and a longer one where too much of the outline is bare to read it. A suspended floor's vent area that Vulcan filled follows on a target that takes it.
+ * the edge to another floor or to a bay included), left it after an edit, or saved 0 m as a blank. One stays where the part of the
+ * outline that no wall gives can explain it (to 0.1 m), and a longer one where too much of the outline is bare to read it, unless it is the drawing's with the openings of its bays counted. A suspended floor's vent area that Vulcan filled follows on a target that takes it.
  * With construction bands, a stated U-value equal to the calculation follows (`syncStatedGroundUFromCalculation`).
  * `thermal_transm_walls` is not read here: its value from the walls also moves with the project defaults, which a run of the
  * file does not have, and with the walls' areas, which the roof fixes of an open change.
@@ -747,10 +747,11 @@ export function groundPerimetersOnOpen(
     if (ground.type !== 'BuildingElementGround') continue;
     const stored = readFiniteNumber(ground.perimeter);
     if (groundExposedPerimeterManualFlag(readExtraJsonRecord(ground.extra_json))) continue;
-    const { valueM: now, bareM, maybeExposedM } = computeGroundExposedPerimeterDetails(elementsById, ground);
+    const { valueM: now, bareM, maybeExposedM, bayOpeningM } = computeGroundExposedPerimeterDetails(elementsById, ground);
     const read = bareM <= BARE_LIMIT_M;
     // A wall that is not drawn can only make the edge longer: a saved length under the drawn one is wrong in any case.
-    if (stored == null ? !read : stored > now - 0.1 && (!read || stored < now + maybeExposedM + 0.1)) continue;
+    const countedBays = stored != null && bayOpeningM > 0.1 && Math.abs(stored - now - bayOpeningM) < 0.1;
+    if (stored == null ? !read : !countedBays && stored > now - 0.1 && (!read || stored < now + maybeExposedM + 0.1)) continue;
     changed[ground.id] = { ...ground, perimeter: now };
     lines.push(openNoticeLine({ what: `${ground.name} exposed perimeter`, before: stored == null ? undefined : `${stored} m`, after: `${now} m`,
       why: now ? `the outside walls and walls to an unheated space round it are ${now} m long` : 'it has no outside wall or wall to an unheated space round it' }));

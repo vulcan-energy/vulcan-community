@@ -28,8 +28,8 @@ describe('atMostMessage', () => {
 describe('numberProblem', () => {
   const capacity = { min: 0, minExclusive: true, max: 50, unit: 'kWh' };
   it('asks for a blank value, and states the range for a value outside it', () => {
-    for (const blank of [undefined, null, '']) expect(numberProblem('Capacity', blank, capacity)).toBe('Enter a capacity.');
-    expect(numberProblem('Efficiency', undefined, { min: 0, max: 1 })).toBe('Enter an efficiency.');
+    for (const blank of [undefined, null, '']) expect(numberProblem('Capacity', blank, capacity)).toBe('Enter the capacity.');
+    expect(numberProblem('Efficiency', undefined, { min: 0, max: 1 })).toBe('Enter the efficiency.');
     expect(numberProblem('Capacity', 0, capacity)).toBe('Capacity must be more than 0 and no more than 50 kWh.');
     expect(numberProblem('Capacity', 'abc', capacity)).toBe('Capacity must be more than 0 and no more than 50 kWh.');
     expect(numberProblem('Capacity', 10, capacity)).toBeUndefined();

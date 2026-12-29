@@ -1,7 +1,7 @@
 Metadata,,,,,,,,,,,,,
 GlobalOrientationOffset,0,,,,,,,,,,,,,
 VulcanCsvVersion,7,,,,,,,,,,,,,
-VulcanWriter,40,,,,,,,,,,,,,
+VulcanWriter,44,,,,,,,,,,,,,
 TargetBundleId,rust-fhs-a7-62d3df70-c5ba2673,,,,,,,,,,,,,
 DefaultsPath,input/defaults/defaults_template.json,,,,,,,,,,,,,
 DefaultAssemblyWall,,,,,,,,,,,,,,

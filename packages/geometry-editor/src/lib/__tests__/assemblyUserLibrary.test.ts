@@ -9,10 +9,10 @@ import {
   fnv1aHex16,
   libraryElementTypeForMode,
   userAssemblyIdFromCanonical,
-  layerWithOwnMaterial,
   ownMaterials,
   withLayerMaterialProperties,
 } from '../assemblyUserLibrary';
+import { layerWithOwnMaterial } from './layerWithOwnMaterial';
 import type { AssemblyLayer, CavityRow, ExternalDetailProfileLink, MaterialRow } from '../assemblyTypes';
 
 describe('canonicalUserAssemblyJson', () => {
@@ -89,7 +89,7 @@ describe('userAssemblyIdFromCanonical', () => {
   });
 });
 
-describe('layerWithOwnMaterial', () => {
+describe('a layer with an own material', () => {
   const brick = { id: 'mat.brick', name: 'Brick', shortName: 'Brick', category: 'brick_block', lambda_W_mK: 0.77, density_kg_m3: 1700, specific_heat_J_kg_K: 800 };
   const layer = { kind: 'solid' as const, materialId: 'mat.brick', thickness_m: 0.1, lambda_W_mK: 0.77 };
 

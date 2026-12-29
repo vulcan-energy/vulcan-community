@@ -68,8 +68,8 @@ Light,Zone 1,80,1,10,,"-0.960,0.500,0.000",
 
 Ground Elements,,,,,,,,,,,,,,
 Name,Zone,Type,area,total_area,width,height,perimeter,floor_type,depth_basement_floor,thickness_walls,base_height,parent_element,coords,extra_json
-Floor,Zone 1,BuildingElementGround,78.89,,,,36.4,Slab_no_edge_insulation,,0.3,,,"-6.340,-4.660,0.000|4.740,-4.660,0.000|4.740,2.460,0.000|-6.340,2.460,0.000","{""areal_heat_capacity"":""Medium"",""mass_distribution_class"":""D: Mass equally distributed"",""u_value"":0.13,""thermal_resistance_floor_construction"":6.12,""psi_wall_floor_junc"":0.16}"
-Bay 1 floor,Zone 1,BuildingElementGround,1.92,,,,6.4,Slab_no_edge_insulation,,0.3,,,"-5.540,-4.660,0.000|-5.540,-5.460,0.000|-3.140,-5.460,0.000|-3.140,-4.660,0.000","{""areal_heat_capacity"":""Medium"",""mass_distribution_class"":""D: Mass equally distributed"",""u_value"":0.13,""thermal_resistance_floor_construction"":6.12,""psi_wall_floor_junc"":0.16,""hemie_bundle"":{""kind"":""bay"",""bundle_id"":""bay-Wall (S)-1"",""role"":""floor"",""host_wall"":""Wall (S)""},""_name_auto_sync"":false}"
+Floor,Zone 1,BuildingElementGround,78.89,,,,34,Slab_no_edge_insulation,,0.3,,,"-6.340,-4.660,0.000|4.740,-4.660,0.000|4.740,2.460,0.000|-6.340,2.460,0.000","{""areal_heat_capacity"":""Medium"",""mass_distribution_class"":""D: Mass equally distributed"",""u_value"":0.13,""thermal_resistance_floor_construction"":6.12,""psi_wall_floor_junc"":0.16}"
+Bay 1 floor,Zone 1,BuildingElementGround,1.92,,,,4,Slab_no_edge_insulation,,0.3,,,"-5.540,-4.660,0.000|-5.540,-5.460,0.000|-3.140,-5.460,0.000|-3.140,-4.660,0.000","{""areal_heat_capacity"":""Medium"",""mass_distribution_class"":""D: Mass equally distributed"",""u_value"":0.13,""thermal_resistance_floor_construction"":6.12,""psi_wall_floor_junc"":0.16,""hemie_bundle"":{""kind"":""bay"",""bundle_id"":""bay-Wall (S)-1"",""role"":""floor"",""host_wall"":""Wall (S)""},""_name_auto_sync"":false}"
 
 Ventilation Systems,,,,,,,,,,,,,,
 Name,Type,length,duct_type,terminal_type,parent_element,host_element,mid_height_air_flow_path,area_cm2,orientation360,pitch,vent_type,coords,extra_json

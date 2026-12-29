@@ -15,7 +15,7 @@ import {
 import core from '../../../../../data/schemas/core-input.schema.json';
 import fhs from '../../../../../data/schemas/input_fhs.schema.json';
 import { readRecord } from '../jsonTypes';
-import { resolveFieldLabelContent } from '../schemaDescriptionOverrides';
+import { TOOLTIP_OVERRIDES, resolveFieldLabelContent } from '../schemaDescriptionOverrides';
 
 function schemaInfo(
   name: string,
@@ -38,7 +38,6 @@ function schemaInfo(
       ...(options.structuredUnits ? { units: options.structuredUnits } : {}),
       ...(options.description ? { description: options.description } : {}),
     },
-    source: 'schema',
   };
 }
 
@@ -137,26 +136,15 @@ describe('resolveFieldPresentation', () => {
     expect(result.label).toBe('Test angle');
   });
 
-  it('resolves description and unit independently when schema copy has no unit', () => {
-    const port = schemaPort((paramId) => schemaInfo(paramId, {
-      description: 'Measured airflow used by the selected test method.',
-    }));
+  it("shows Vulcan's own text and unit over the schema's, and no text where the label says it all", () => {
+    const wrong = schemaPort((paramId) => schemaInfo(paramId, { description: 'A wrong text (unit: m³/h).', structuredUnits: 'm³/h' }));
+    const fan = resolveFieldPresentation({ mode: 'fhs', propertyKey: 'measured_air_flow_rate', elementType: 'MechanicalVentilation' }, wrong);
+    expect(fan.description).toBe(TOOLTIP_OVERRIDES.measured_air_flow_rate!.description);
+    expect(fan.descriptionSource).toBe('hem_guidance');
+    expect(fan.unit).toMatchObject({ status: 'resolved', display: 'L/s', source: 'override' });
 
-    const result = resolveFieldPresentation({
-      mode: 'fhs',
-      propertyKey: 'measured_air_flow_rate',
-      elementType: 'MechanicalVentilation',
-      subtype: 'MVHR',
-      label: 'Measured air flow rate',
-    }, port);
-
-    expect(result.description).toBe('Measured airflow used by the selected test method.');
-    expect(result.descriptionSource).toBe('schema');
-    expect(result.unit).toMatchObject({
-      status: 'resolved',
-      display: 'L/s',
-      source: 'override',
-    });
+    const age = resolveFieldPresentation({ mode: 'core', propertyKey: 'battery_age', elementType: 'ElectricBattery' }, wrong);
+    expect(age).toMatchObject({ description: undefined, tooltipInfo: null, unit: { display: 'years' } });
   });
 
   it('uses a typed FHS override when schema lookup cannot reach the field', () => {
@@ -184,7 +172,7 @@ describe('resolveFieldPresentation', () => {
       label: 'Width (m)',
     }, schemaPort(() => null));
 
-    expect(result.overrideMetadata?.key).toBe('BuildingElementAdjacentConditionedSpace:width');
+    expect(result.overrideMetadata?.key).toBe('width');
     expect(result.unit).toMatchObject({
       status: 'resolved',
       display: 'm',
@@ -203,20 +191,6 @@ describe('resolveFieldPresentation', () => {
     })));
 
     expect(result.unit).toMatchObject({ status: 'resolved', display: 'L/s' });
-  });
-
-  it('reports conflicting schema and override units instead of choosing silently', () => {
-    const result = resolveFieldPresentation({
-      mode: 'fhs',
-      propertyKey: 'rated_power',
-      elementType: 'HotWaterDemand',
-      subtype: 'Bath',
-    }, schemaPort((paramId) => schemaInfo(paramId, {
-      structuredUnits: 'W',
-    })));
-
-    expect(result.unit).toMatchObject({ status: 'conflict' });
-    expect(result.unit.status === 'conflict' ? result.unit.normalizedCandidates : []).toEqual(['W', 'kW']);
   });
 
   it('classifies fraction explicitly without percentage conversion', () => {

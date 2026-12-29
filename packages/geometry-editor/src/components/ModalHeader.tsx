@@ -2,12 +2,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import React from 'react';
+import type { PanelHelpId } from '../lib/helpRegistry';
+import { PanelTitleHelp } from './Tooltip';
 import './ModalSystem.css';
 
 interface ModalHeaderProps {
   icon?: React.ReactNode;
   title: string;
   titleId?: string;
+  /** The title opens this help. */
+  help?: PanelHelpId;
   /** Rendered inline after the title (e.g. badges). */
   titleAccessory?: React.ReactNode;
   /** Pinned to the right before the close control (e.g. Library / Back). */
@@ -21,6 +25,7 @@ export const ModalHeader: React.FC<ModalHeaderProps> = ({
   icon,
   title,
   titleId,
+  help,
   titleAccessory,
   headerActions,
   onClose,
@@ -39,7 +44,7 @@ export const ModalHeader: React.FC<ModalHeaderProps> = ({
           onChange={(e) => onTitleChange?.(e.target.value)}
         />
       ) : (
-        <h2 id={titleId} className="modal-title">{title}</h2>
+        <h2 id={titleId} className="modal-title">{help ? <PanelTitleHelp id={help} title={title} /> : title}</h2>
       )}
       {titleAccessory}
     </div>

@@ -216,8 +216,8 @@ describe('validateElement window rules', () => {
 
   it('keeps blank columns in force with no schema', () => {
     expect(messages(windowElement(undefined, blankColumns as never), unavailableGeometrySchemaPort)).toEqual([
-      'Enter a free area height.',
-      'Enter an open area.',
+      'Enter the free area height.',
+      'Enter the open area.',
     ]);
   });
 
@@ -242,7 +242,7 @@ describe('validateElement window rules', () => {
 
   it('calls a blank free height required, not zero, beside an old automatic zero area', () => {
     expect(messages(windowElement(undefined, { free_area_height: undefined, max_window_open_area: 0 } as never), port(physicalItems)))
-      .toEqual(['Enter a free area height.']);
+      .toEqual(['Enter the free area height.']);
   });
 
   it('keeps a7 required-value errors on a closed or zero window', () => {

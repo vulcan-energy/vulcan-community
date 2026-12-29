@@ -49,6 +49,8 @@ import {
   formatRoofRole,
   ROLE_FLOOR,
   drawOnOpen,
+  getHostSplit,
+  wallsOverPartsOnOpen,
   getHemieBundle,
   getHemieBundleMembers,
   hemieBundleHost,
@@ -4327,10 +4329,31 @@ export function selectPlacedRoof(
   if (store.getState().currentFloorZ !== storey) store.getState().setCurrentFloorZ(storey);
 }
 
+/** Two eaves heights are the same (m): an outline's is rounded to 0.01, so one stated to 0.001 is up to half of that away, and a float past it. */
+const sameEaves = (a: number, b: number): boolean => Math.abs(a - b) < 0.006;
+
 /** The outline now is not the one the roof was fitted to: a corner or the eaves moved, or it cannot be cut (the roof editor names why, `roofPartFit`). */
 function outlineMoved(now: StoreyOutline | null | OutlineProblem, p: RoofParameters): boolean {
-  if (!now || 'problem' in now || !p.outline || now.edges.length !== p.outline.length || Math.abs(now.eaves - (p.eaves ?? now.eaves)) > 0.005) return true;
+  if (!now || 'problem' in now || !p.outline || now.edges.length !== p.outline.length || !sameEaves(now.eaves, p.eaves ?? now.eaves)) return true;
   return now.edges.some((e, i) => dist(e.a, p.outline![i]) > 0.005);
+}
+
+/**
+ * Opening a model: an estimated conservatory's roof states as its eaves the height of its walls without their base. Its
+ * planes were drawn at the top of the walls, so only the stated eaves change, and only on a roof that otherwise fits.
+ */
+export function conservatoryRoofEavesOnOpen(elements: Element[]): { lines: string[]; changed: Record<string, Element> } {
+  const lines: string[] = [];
+  const changed: Record<string, Element> = {};
+  for (const anchor of elements) {
+    const p = roofParameters(anchor);
+    const now = p?.part && !p.drawn && p.eaves !== undefined ? partOutline(elements, p.part) : null;
+    if (!p || !now || now.part !== 'conservatory' || !outlineMoved(now, p) || outlineMoved(now, { ...p, eaves: now.eaves })) continue;
+    if (!sameEaves((anchor as { base_height?: number }).base_height ?? NaN, now.eaves)) continue;
+    changed[anchor.id] = { ...anchor, extra_json: { ...anchor.extra_json, hemie_bundle: { ...getHemieBundle(anchor)!, parameters: { ...p, eaves: now.eaves } } } } as Element;
+    lines.push(openNoticeLine({ what: `${getHemieBundle(anchor)!.bundle_name ?? anchor.name} eaves`, before: `${p.eaves} m`, after: `${now.eaves} m`, why: 'an earlier estimate left out the height of the base of its walls' }));
+  }
+  return { lines, changed };
 }
 
 /**
@@ -4875,6 +4898,7 @@ function trial(state: RoofBasis & Partial<Pick<HemieBundleStore, 'currentElement
     },
     writeAs: (_, write) => write(),
     allOrNothing: (write) => write(),
+    noteSelection: () => () => {},
   });
 }
 
@@ -6352,8 +6376,8 @@ const roomFloorOf = (state: HemieBundleStore, anchor: Element): number => roofPa
  * role and with no coordinates, keeps what it states (its fabric), as a refit keeps it. Drawing
  * adds the planes and changes what the editor's draw changes: a room in the roof raises the walls
  * under it by the floor zone.
- * `drawn`: one open-notice sentence per roof drawn; it says when the draw raised the walls under
- * the room, and when underfloor heating took the room's floor (`UFH_ROOM_KEY`). `roomChecks`: each room drawn off its
+ * `drawn`: one open-notice sentence per roof drawn; it gives the old and new height of each wall the draw raised under
+ * the room, the walls it drew over the bays and conservatories under it, and when underfloor heating took the room's floor (`UFH_ROOM_KEY`). `roomChecks`: each room drawn off its
  * stated floor, whose line the roof's sentence ends with. `problems`: why a roof could not be drawn, one line each; its anchor stays as saved.
  * `removed`: the saved planes it takes out. `unhosted`: the windows, dormers and others it
  * leaves with no roof, each with its line for the save's warning.
@@ -6370,6 +6394,7 @@ export function roofPartsFromParametersOnOpen(
   for (const anchor of anchors) {
     const name = getHemieBundle(anchor)!.bundle_name ?? anchor.name;
     const before = wallTops(state);
+    const saved = state.currentElements();
     const back = keep();
     const view = written(state);
     const drawn = drawOnOpen(() => drawRoofPart(view, roofParameters(anchor)!, view.elementsById[anchor.id]));
@@ -6378,7 +6403,14 @@ export function roofPartsFromParametersOnOpen(
       out.problems.push(`${ROOF_NOT_DRAWN}${name}. ${drawn.problem}`);
       continue;
     }
-    const raised = [...wallTops(state)].some(([id, top]) => top > (before.get(id) ?? Infinity) + 1e-6);
+    // The floor zone puts the walls' tops over a bay or conservatory that ended at them: there is wall over the part now.
+    // A draw the user makes has `followHemieBundleHosts` for this; an open is no edit, and adds it here.
+    const higher = [...wallTops(state)].flatMap(([id, top]) => (top > (before.get(id) ?? Infinity) + 1e-6 ? [state.currentElements()[id]!] : []));
+    const known = new Set(Object.keys(state.currentElements()));
+    wallsOverPartsOnOpen(state, [...new Set(higher.flatMap((e) => getHostSplit(e)?.bundle_id ?? []))], 'the room is over it', true);
+    const overParts = Object.values(state.currentElements()).filter((e) => !known.has(e.id)).map((e) => e.name);
+    const heightOf = (e: Element) => `${roundToTwoDecimals((e as { height: number }).height)} m`;
+    const raised = higher.map((e) => `${saved[e.id]!.name} from ${heightOf(saved[e.id]!)} to ${heightOf(e)}`);
     const stated = roofParameters(anchor)!.roomFloor;
     const floor = roomFloorOf(state, anchor);
     // Underfloor heating written for this room (`UFH_ROOM_KEY`) takes the floor drawn now as its
@@ -6423,7 +6455,7 @@ export function roofPartsFromParametersOnOpen(
         : `The room is over ${floor}, so ${floor} has no loft. HEM:EPC takes the room's roof there, not the EPC loft insulation for ${floor}.`,
     }));
     out.roomChecks.push(...lofts);
-    const clauses = [...(raised ? ['raised the walls under its room'] : []), ...(laid.length ? [`gave ${laid.join(' and ')} the floor of its room`] : [])];
+    const clauses = [...(raised.length ? [`raised the walls under its room (${listed(raised)})`] : []), ...(overParts.length ? [`drew ${listed(overParts)}`] : []), ...(laid.length ? [`gave ${laid.join(' and ')} the floor of its room`] : [])];
     out.drawn.push(`Opening the model drew ${name} from its measurements${clauses.map((c) => ` and ${c}`).join('')}.${[wing, gap, ...lofts].map((c) => (c ? ` ${c.line}` : '')).join('')}`);
   }
   return out;

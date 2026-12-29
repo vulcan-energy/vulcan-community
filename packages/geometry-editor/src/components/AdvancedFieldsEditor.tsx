@@ -156,6 +156,7 @@ import {
 import { listCategoryJsonOptions } from '../geometry/parameterLibraryCatalog';
 import { libraryFileLabel } from '../geometry/libraryLabels';
 import type { SchemaNode } from '../lib/schemaTypes';
+import { existingBuildingPipeLimits } from '../lib/schemaUtils';
 import { takesConstructionResistance, type ThermalMethod } from '../lib/thermalMethod';
 import { TANK_METHOD_GROUPS, offeredMethods, statedMethod, storageTank, switchMethod, withoutLayoutLeaves } from '../lib/inputMethods';
 import { encodePointerToken, fieldPointer } from '../lib/schemaRefResolver';
@@ -1380,12 +1381,10 @@ const AdvancedFieldsEditorComponent: React.FC<AdvancedFieldsEditorProps> = ({
     // An existing building's pipework takes the existing-building limits (diameters).
     if (elementType === 'WaterPipework' && existingBuilding) {
       const rootSchema = getActiveRootSchema();
-      const hemie = Object.entries((rootSchema?.$defs ?? {}) as Record<string, SchemaNode>).find(([name]) => name.startsWith('hemie__') && name.endsWith('__WaterPipework'))?.[1];
       for (const key of ['external_diameter_mm', 'internal_diameter_mm']) {
-        const limits = hemie?.properties?.[key];
+        const limits = existingBuildingPipeLimits(rootSchema, key);
         if (limits && advancedProperties[key]) {
-          const { minimum, maximum } = limits as { minimum?: number; maximum?: number };
-          const limited = { ...advancedProperties[key], minimum, maximum } as Record<string, unknown>;
+          const limited = { ...advancedProperties[key], ...limits } as Record<string, unknown>;
           delete limited.exclusiveMinimum;
           advancedProperties[key] = limited as SchemaNode;
         }

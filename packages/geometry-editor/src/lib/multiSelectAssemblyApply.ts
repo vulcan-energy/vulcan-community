@@ -33,7 +33,7 @@ import {
   resolveFabricArealHeatCapacityForElement,
 } from './assemblyCalculator';
 import { toFhsMassDistributionClass } from './assemblyMassHeuristic';
-import { layersFromLibraryAssembly, libraryElementTypeForMode, libraryWithOwnMaterials, withLayerMaterialProperties } from './assemblyUserLibrary';
+import { layersFromLibraryAssembly, libraryElementTypeForMode, libraryWithOwnMaterials, ownMaterials, withLayerMaterialProperties } from './assemblyUserLibrary';
 import { shouldUseHeatedAdjacentHalfConstructionFabric } from './assemblyMaterialFabric';
 import { parseVulcanAssemblyV1FromExtraJson } from './assemblyAppliedUi';
 import type { Element } from '../geometry/types';
@@ -46,6 +46,7 @@ import {
   elementFabricR,
   elementFabricU,
   inferOpaqueSubtype,
+  lacksMaterial,
   layersMassClass,
   type AssemblyFabric,
 } from './assemblyFabric';
@@ -239,6 +240,8 @@ const DEFAULT_ANNEX_F_INPUTS: AnnexFInputs = {
 };
 
 export interface LayersApplyInput extends ComputePatchFromSavedAssemblyOptions {
+  /** The assessor removed a layer: what is left stays on the element with its errors, and with no values. */
+  keepsErrors?: boolean;
   layers: AssemblyLayer[];
   library: BundledAssemblyLibrary;
   elementMode: AssemblyElementMode;
@@ -251,7 +254,7 @@ export interface LayersApplyInput extends ComputePatchFromSavedAssemblyOptions {
 }
 
 export interface LayersApplyResult {
-  /** The element patch; null with errors. */
+  /** The element patch; null with errors, but for layers that lack a material or that `keepsErrors` keeps: those stay on the element with no values. */
   patch: Record<string, unknown> | null;
   fabric: AssemblyFabric | null;
   massDistributionClass: string | undefined;
@@ -268,7 +271,7 @@ export interface LayersApplyResult {
  */
 export function computeLayersApply(input: LayersApplyInput): LayersApplyResult {
   const { layers, elementMode, pitchDeg } = input;
-  const library = libraryWithOwnMaterials(input.library, layers);
+  const library = libraryWithOwnMaterials(input.library, ownMaterials(layers));
   const ground = elementMode === 'BuildingElementGround';
   const suspended = ground && input.groundFloorType === 'Suspended_floor';
   const arealWrite = input.arealHeatCapacity ? arealHeatCapacityWrite(input.arealHeatCapacity, elementMode) : 'number';
@@ -297,14 +300,14 @@ export function computeLayersApply(input: LayersApplyInput): LayersApplyResult {
     floorType: ground ? input.groundFloorType : undefined,
   });
   if (!result) return failed([NO_ASSEMBLY_FABRIC_CALCULATOR]);
-  if (!result.fabric) return failed(result.errors);
-  const fabric = result.fabric;
+  const { fabric, errors } = result;
+  if (!fabric && !input.keepsErrors && !lacksMaterial(layers)) return failed(errors);
 
-  const massDistributionClass = layersMassClass(layers, pitchDeg, library.materialsById);
+  const massDistributionClass = fabric ? layersMassClass(layers, pitchDeg, library.materialsById) : undefined;
   envelope.massDistributionClass = massDistributionClass;
-  const arealElementValue = resolveFabricArealHeatCapacityForElement(fabric.areal_heat_capacity, arealWrite);
+  const arealElementValue = resolveFabricArealHeatCapacityForElement(fabric?.areal_heat_capacity, arealWrite);
   const arealElementJ = arealWrite === 'number' ? arealElementValue as number | undefined : arealHeatCapacityJPerM2KFromBand(arealElementValue, arealWrite);
-  if (fabric.areal_heat_capacity != null) envelope.arealHeatCapacity_J_m2K = roundToTwoDecimals(fabric.areal_heat_capacity);
+  if (fabric?.areal_heat_capacity != null) envelope.arealHeatCapacity_J_m2K = roundToTwoDecimals(fabric.areal_heat_capacity);
   if (arealElementJ != null) envelope.arealHeatCapacityWrittenToElement_J_m2K = arealElementJ;
   const common = {
     mass_distribution_class: massDistributionClass,
@@ -312,7 +315,9 @@ export function computeLayersApply(input: LayersApplyInput): LayersApplyResult {
     vulcan_assembly_v1: envelope,
   };
   let patch: Record<string, unknown>;
-  if (ground) {
+  if (ground && !fabric) {
+    patch = { thermal_resistance_floor_construction: undefined, ...(suspended ? { thermal_resist_insul: undefined } : {}), ...common };
+  } else if (ground && fabric) {
     envelope.thermalResistanceConstruction_m2K_W = fabric.thermal_resistance_construction;
     if (suspended && fabric.thermal_resist_insul != null) envelope.thermalResistanceGroundInsulation_m2K_W = fabric.thermal_resist_insul;
     if (fabric.height_upper_surface != null) envelope.suspendedHeightUpperSurfaceM = fabric.height_upper_surface;
@@ -337,10 +342,10 @@ export function computeLayersApply(input: LayersApplyInput): LayersApplyResult {
   }
   return {
     patch,
-    fabric,
+    fabric: fabric ?? null,
     massDistributionClass,
     arealHeat_kJ_m2K: arealElementJ != null ? Math.round((arealElementJ / 1000) * 100) / 100 : null,
-    errors: [],
+    errors: fabric ? [] : errors,
   };
 }
 
@@ -419,7 +424,7 @@ export function computePatchFromSavedAssembly(
     assemblyId: row.id,
   });
   if (!applied.patch || !applied.fabric) {
-    return { patch: {}, preview: { u: 0, r: 0, mass: '—', arealHeat_kJ_m2K: null }, errors: applied.errors };
+    return { patch: applied.patch ?? {}, preview: { u: 0, r: 0, mass: '—', arealHeat_kJ_m2K: null }, errors: applied.errors };
   }
   return {
     patch: applied.patch,
@@ -498,7 +503,7 @@ export function applyCreationDefaultAssemblyToElement(
     groundFloorType: element.type === 'BuildingElementGround' ? element.floor_type : null,
     isRoof: libType === 'roof',
   });
-  if (comp.errors.length > 0 || Object.keys(comp.patch).length === 0) return element;
+  if (Object.keys(comp.patch).length === 0) return element;
   const prev =
     element.extra_json && typeof element.extra_json === 'object' && !Array.isArray(element.extra_json)
       ? (element.extra_json as Record<string, unknown>)

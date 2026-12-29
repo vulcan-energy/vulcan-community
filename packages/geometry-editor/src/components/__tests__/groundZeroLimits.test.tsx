@@ -55,6 +55,17 @@ describe.each([
   });
 });
 
+// The form marked such a pipe as an error, and Save took it.
+it.each([[true, 'primary', [4, 51]], [true, 'distribution', []], [false, 'primary', []]])('refuses a pipe diameter outside 5 to 50 mm at Save on a primary pipe of an existing building only (%s, %s)', (constructionBands, pipework_type, refused) => {
+  const port = portOf(epcSchema, { modelProfile: 'epc', constructionBands });
+  const isRefused = (external_diameter_mm: number) => {
+    const pipe = { id: 'p', name: 'Pipe', zoneId: 'z', type: 'WaterPipework', pipework_type, length: 2, coordinates: [{ x: 0, y: 0, z: 0 }, { x: 2, y: 0, z: 0 }],
+      extra_json: { external_diameter_mm, internal_diameter_mm: 5 } } as unknown as Element;
+    return validateElementCore(pipe, { schemaPort: port, elementsById: { p: pipe } }).issues.some(({ message }) => message.endsWith('Enter the external diameter from 5 to 50 mm for an existing building.'));
+  };
+  expect([4, 5, 22, 50, 51].filter(isRefused)).toEqual(refused);
+});
+
 describe('a field the form takes 0 in', () => {
   it.each([
     ['insulation below the void', coreSchema, {}, 'Suspended_floor', /Void base insulation thermal resistance/],

@@ -418,6 +418,160 @@ describe('the exposed perimeter through a bay or conservatory placed and deleted
       expect(run(saved({}, 28.2), false).lines).toHaveLength(1);
     });
   });
+
+  /**
+   * The opening between a bay and its room is inside the dwelling, on the floor and on the bay's: by hand, the 28 m round
+   * the house less each opening, and the bay's own walls. The strip of wall over a bay lower than its wall counted before.
+   */
+  describe('with a bay', () => {
+    const low = { centre: 4, openingWidth: 3, depth: 0.6, wallHeight: 2.2 };
+    const placed = (...bays: Array<Record<string, unknown>>) => {
+      const store = house();
+      for (const [i, parameters] of bays.entries()) {
+        const drawn = drawHemieBundle(store.getState(), 'bay', named(store, ['S', 'N'][i]!) as BuildingElementOpaque, parameters as never);
+        if ('problem' in drawn) throw new Error(drawn.problem);
+      }
+      return store;
+    };
+    const perimeters = (store: Store) => Object.fromEntries(Object.values(store.getState().elementsById)
+      .filter((e) => e.type === 'BuildingElementGround').map((e) => [e.name, (e as { perimeter?: number }).perimeter]));
+
+    it.each([
+      ['lower than its wall', [low], { Floor: 25, 'Bay 1 floor': 4.2 }],
+      ['as high as its wall', [{ ...low, wallHeight: undefined }], { Floor: 25, 'Bay 1 floor': 4.2 }],
+      // The sides run 0.6 m out and 0.6 m along: 2 x 0.8485 + 1.8.
+      ['canted', [{ ...low, frontWidth: 1.8 }], { Floor: 25, 'Bay 1 floor': 3.497 }],
+      // Radius (1.5² + 0.6²) / 1.2 = 2.175 m; five chords of 87.21° / 5: 5 x 0.6596.
+      ['curved', [{ ...low, facets: 5 }], { Floor: 25, 'Bay 1 floor': 3.298 }],
+      ['at a corner', [{ ...low, centre: 1.5 }], { Floor: 25, 'Bay 1 floor': 4.2 }],
+      ['with another on the wall opposite', [low, { ...low, openingWidth: 2 }], { Floor: 23, 'Bay 1 floor': 4.2, 'Bay 2 floor': 3.2 }],
+    ])('%s: the opening is no floor\'s exposed perimeter', (_name, bays, metres) => {
+      expect(perimeters(placed(...bays))).toEqual(metres);
+    });
+
+    /** The model as a Vulcan before 43 saved it: the strip of wall over the bay counts on both floors. */
+    const before43 = (store: Store, floor: Partial<Element> = {}, bay: Partial<Element> = {}) => {
+      const now = perimeters(store) as Record<string, number>;
+      const edit = (name: string, patch: Partial<Element>) => {
+        const element = named(store, name);
+        store.setState({ elementsById: { ...store.getState().elementsById, [element.id]: {
+          ...element, perimeter: Number((now[name]! + 3).toFixed(2)), ...patch, extra_json: { ...element.extra_json, ...patch.extra_json } } as Element } });
+      };
+      edit('Floor', floor);
+      edit('Bay 1 floor', bay);
+      return store.getState().generateCSV().replace(/^VulcanWriter,\d+/m, 'VulcanWriter,42');
+    };
+    const run = (text: string, constructionBands: boolean) => savedCsvOnOpen(text, (() => ({ storeyBuildTypes: ['flat'], arealHeatCapacity: {}, requiredMetadataRows: [], partyWallUByCavity: false, constructionBands, modelProfile: 'core' })) as never);
+
+    it('a saved perimeter that counted the opening, and an existing building\'s U-value from it, are corrected and listed', () => {
+      // A stand-in for the floor calculation: the perimeter over the total area.
+      setGroundUValueCalculator((json) => {
+        const element = JSON.parse(json) as { perimeter: number; total_area: number };
+        return Number((element.perimeter / element.total_area).toFixed(4));
+      });
+      // The whole floor: 48 + 3 x 0.6 = 49.8 m², and 28 + 7.2 m before, 25 + 4.2 m now.
+      const text = before43(placed(low), { extra_json: { u_value: Number((35.2 / 49.8).toFixed(4)), [GROUND_U_VALUE_MANUAL_KEY]: true } } as never);
+      const ran = run(text, true);
+      const { store, notice } = reopened(text, true);
+      for (const said of [ran.lines.join('\n'), notice]) {
+        expect(said).toContain('Floor exposed perimeter changed from 28 m to 25 m');
+        expect(said).toContain('Bay 1 floor exposed perimeter changed from 7.2 m to 4.2 m');
+        expect(said).toContain('Floor U-value changed from 0.7068 W/m²K to 0.5863 W/m²K');
+      }
+      for (const from of [store, reopened(ran.csv, true).store]) {
+        expect(perimeters(from)).toEqual({ Floor: 25, 'Bay 1 floor': 4.2 });
+        expect(named(from, 'Floor').extra_json).toMatchObject({ u_value: 0.5863 });
+      }
+      const again = store.getState().generateCSV();
+      expect(reopened(again, true).notice).not.toContain('changed from');
+      expect(run(again, true)).toMatchObject({ csv: again, lines: [] });
+    });
+
+    it('a typed perimeter that counts the opening stays', () => {
+      const typed = { extra_json: { _ground_exposed_perimeter_manual: true } } as never;
+      const { store, notice } = reopened(before43(placed(low), typed, typed));
+      expect(perimeters(store)).toEqual({ Floor: 28, 'Bay 1 floor': 7.2 });
+      expect(notice).not.toContain('exposed perimeter');
+    });
+
+    it('is corrected where a wall is not drawn, which leaves the rest of the outline unread', () => {
+      const store = placed(low);
+      store.getState().removeElement(named(store, 'N').id);
+      expect(perimeters(store).Floor).toBe(17);
+      expect(perimeters(reopened(before43(store)).store)).toEqual({ Floor: 17, 'Bay 1 floor': 4.2 });
+    });
+
+    it('is corrected on a floor drawn inside its walls, with a wall not drawn', () => {
+      // 8 x 6 m of walls, and the floor 0.2 m in from each: 7.6 x 5.6 m.
+      const store = house();
+      const floor = named(store, 'Floor');
+      const inside = (at: number, size: number) => (at < size / 2 ? at + 0.2 : at - 0.2);
+      store.setState({ elementsById: { ...store.getState().elementsById, [floor.id]: {
+        ...floor, coordinates: floor.coordinates!.map((p) => ({ ...p, x: inside(p.x, 8), y: inside(p.y, 6) })) } as Element } });
+      const drawn = drawHemieBundle(store.getState(), 'bay', named(store, 'S') as BuildingElementOpaque, low as never);
+      if ('problem' in drawn) throw new Error(drawn.problem);
+      store.getState().removeElement(named(store, 'N').id);
+      // The south, east and west edges, less the 3 m opening.
+      expect(perimeters(store).Floor).toBe(15.8);
+      expect(perimeters(reopened(before43(store)).store).Floor).toBe(15.8);
+    });
+
+    it('is corrected beside a low open conservatory, whose opening no Vulcan counted', () => {
+      const store = placed(low);
+      const drawn = drawHemieBundle(store.getState(), 'conservatory', named(store, 'N') as BuildingElementOpaque, { footprint: [{ along: 3, out: 0 }, { along: 3, out: 2 }, { along: 6, out: 2 }, { along: 6, out: 0 }],
+        conservatoryType: 'non-separated', dwarfWallHeight: 0.6, roofGlazingFraction: 0.5, wallHeight: 2.2 } as never);
+      if ('problem' in drawn) throw new Error(drawn.problem);
+      store.getState().removeElement(named(store, 'E').id);
+      // 28 m less the east wall and the two 3 m openings.
+      expect(perimeters(store).Floor).toBe(16);
+      const { store: opened, notice } = reopened(before43(store));
+      expect(perimeters(opened).Floor).toBe(16);
+      expect(notice).toContain('Floor exposed perimeter changed from 19 m to 16 m');
+    });
+
+    it('over a basement, the opening is not the bay floor\'s, though the floor behind it is no ground floor', () => {
+      const store = house();
+      const { addElements, removeElement } = store.getState();
+      const floor = named(store, 'Floor');
+      const below = Object.values(store.getState().elementsById).map((e) => ({ ...e, id: undefined, name: `Basement ${e.name}`, coordinates: e.coordinates!.map((p) => ({ ...p, z: -1 })),
+        ...(e === floor ? { floor_type: 'Heated_basement', depth_basement_floor: 2.4 } : { height: 2.4, base_height: -2.4 }) }));
+      removeElement(floor.id);
+      addElements([...below, { ...floor, id: undefined, name: 'Internal floor', type: 'BuildingElementAdjacentConditionedSpace', pitch: 0, area: 48 }] as never);
+      const drawn = drawHemieBundle(store.getState(), 'bay', named(store, 'S') as BuildingElementOpaque, low as never);
+      if ('problem' in drawn) throw new Error(drawn.problem);
+      expect(perimeters(store)).toEqual({ 'Basement Floor': 28, 'Bay 1 floor': 4.2 });
+      const bay = named(store, 'Bay 1 floor');
+      store.setState({ elementsById: { ...store.getState().elementsById, [bay.id]: { ...bay, perimeter: 7.2 } as Element } });
+      const { store: opened, notice } = reopened(store.getState().generateCSV().replace(/^VulcanWriter,\d+/m, 'VulcanWriter,42'));
+      expect(perimeters(opened)).toEqual({ 'Basement Floor': 28, 'Bay 1 floor': 4.2 });
+      expect(notice).toContain('Bay 1 floor exposed perimeter changed from 7.2 m to 4.2 m');
+    });
+
+    it.each([
+      ['a suspended floor', (store: Store) => store.getState().updateElement(named(store, 'Floor').id, { floor_type: 'Suspended_floor' } as never)],
+      ['an unheated garage beside', (store: Store) => {
+        const { E: { id, ...east } } = { E: named(store, 'E') };
+        store.getState().removeElement(id);
+        store.getState().addElements([{ ...east, name: 'Garage wall', type: 'BuildingElementAdjacentUnconditionedSpace_Simple', thermal_resistance_unconditioned_space: 0.5 }] as never);
+      }],
+    ])('is the same with %s', (_name, change) => {
+      const store = house();
+      change(store);
+      const drawn = drawHemieBundle(store.getState(), 'bay', named(store, 'S') as BuildingElementOpaque, low as never);
+      if ('problem' in drawn) throw new Error(drawn.problem);
+      expect(perimeters(store)).toEqual({ Floor: 25, 'Bay 1 floor': 4.2 });
+      expect(perimeters(reopened(before43(store)).store)).toEqual({ Floor: 25, 'Bay 1 floor': 4.2 });
+    });
+
+    it('a bay on an upper storey, over the bay below it, changes no ground floor', () => {
+      const store = placed({ ...low, wallHeight: undefined });
+      const wall = named(house(), 'S');
+      store.getState().addElements([{ ...wall, id: undefined, zoneId: store.getState().zones[0]!.id, name: 'S up', coordinates: wall.coordinates!.map((p) => ({ ...p, z: 1 })), base_height: 2.8 }] as never);
+      const drawn = drawHemieBundle(store.getState(), 'bay', named(store, 'S up') as BuildingElementOpaque, low as never);
+      if ('problem' in drawn) throw new Error(drawn.problem);
+      expect(perimeters(store)).toEqual({ Floor: 25, 'Bay 1 floor': 4.2 });
+    });
+  });
 });
 
 /**

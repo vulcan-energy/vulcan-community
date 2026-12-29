@@ -42,49 +42,51 @@ Zone 1,Zone,,,,FALSE,25.38,76.14
 
 Exposed Elements,,,,,,,,,,,,,
 Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
-Wall 0-0,Zone 1,BuildingElementOpaque,20.78,90,8.4,2.65,270,0.15,FALSE,FALSE,,"-2.700,4.200,0.000|-2.700,-4.200,0.000","{}"
-Wall 0-1,Zone 1,BuildingElementOpaque,10.3,90,5.4,2.65,180,0.15,FALSE,FALSE,,"-2.700,-4.200,0.000|2.700,-4.200,0.000","{}"
-Wall 0-3,Zone 1,BuildingElementOpaque,3.07,90,1.4,2.65,0,0.15,FALSE,FALSE,,"-1.300,4.200,0.000|-2.700,4.200,0.000","{}"
-Wall 1-4,Zone 1,BuildingElementOpaque,18.68,90,8.4,2.4,270,2.8,FALSE,FALSE,,"-2.700,4.200,1.000|-2.700,-4.200,1.000","{}"
-Wall 1-5,Zone 1,BuildingElementOpaque,10.8,90,5.4,2.4,180,2.8,FALSE,FALSE,,"-2.700,-4.200,1.000|2.700,-4.200,1.000","{}"
-Wall 1-7,Zone 1,BuildingElementOpaque,7.76,90,4,2.4,0,2.8,FALSE,FALSE,,"2.700,4.200,1.000|-1.300,4.200,1.000","{}"
-Wall 1-8,Zone 1,BuildingElementOpaque,3.36,90,1.4,2.4,0,2.8,FALSE,FALSE,,"-1.300,4.200,1.000|-2.700,4.200,1.000","{}"
-Extension 1 Wall 0-9,Zone 1,BuildingElementOpaque,7.76,90,4,2.4,0,0.15,FALSE,FALSE,,"2.700,6.900,0.000|-1.300,6.900,0.000","{""age_band"":""F"",""retrofit_insulation"":true,""wall_construction_type"":""cavity""}"
-Extension 1 Wall 0-10,Zone 1,BuildingElementOpaque,6.48,90,2.7,2.4,270,0.15,FALSE,FALSE,,"-1.300,6.900,0.000|-1.300,4.200,0.000","{""age_band"":""F"",""retrofit_insulation"":true,""wall_construction_type"":""cavity""}"
-Extension 1 Wall 0-11,Zone 1,BuildingElementOpaque,6.07,90,2.7,2.4,90,0.15,FALSE,FALSE,,"2.700,4.200,0.000|2.700,6.900,0.000","{""age_band"":""F"",""retrofit_insulation"":true,""wall_construction_type"":""cavity""}"
-Door 1,Zone 1,BuildingElementOpaque,1.85,90,0.9,2.056,180,0.15,FALSE,TRUE,Wall 0-1,"-2.065,-4.200,0.000|-1.165,-4.200,0.000","{""is_front_door"":true}"
+Wall 0-0,Zone 1,BuildingElementOpaque,7.95,90,3,2.65,270,0.15,FALSE,FALSE,,"-2.700,-1.200,0.000|-2.700,-4.200,0.000","{}"
+Wall 0-1,Zone 1,BuildingElementOpaque,10.44,90,5.4,2.65,180,0.15,FALSE,FALSE,,"-2.700,-4.200,0.000|2.700,-4.200,0.000","{}"
+Wall 0-3,Zone 1,BuildingElementOpaque,12.29,90,5.4,2.65,0,0.15,FALSE,FALSE,,"2.700,4.200,0.000|-2.700,4.200,0.000","{}"
+Wall 1-4,Zone 1,BuildingElementOpaque,7.2,90,3,2.4,270,2.8,FALSE,FALSE,,"-2.700,-1.200,1.000|-2.700,-4.200,1.000","{}"
+Wall 1-5,Zone 1,BuildingElementOpaque,11.76,90,5.4,2.4,270,2.8,FALSE,FALSE,,"-2.700,4.200,1.000|-2.700,-1.200,1.000","{}"
+Wall 1-6,Zone 1,BuildingElementOpaque,10.94,90,5.4,2.4,180,2.8,FALSE,FALSE,,"-2.700,-4.200,1.000|2.700,-4.200,1.000","{}"
+Wall 1-8,Zone 1,BuildingElementOpaque,10.94,90,5.4,2.4,0,2.8,FALSE,FALSE,,"2.700,4.200,1.000|-2.700,4.200,1.000","{}"
+Extension 1 Wall 0-9,Zone 1,BuildingElementOpaque,11.76,90,5.4,2.4,270,0.15,FALSE,FALSE,,"-4.700,4.200,0.000|-4.700,-1.200,0.000","{""age_band"":""F"",""retrofit_insulation"":true,""wall_construction_type"":""cavity""}"
+Extension 1 Wall 0-10,Zone 1,BuildingElementOpaque,4.05,90,2,2.4,180,0.15,FALSE,FALSE,,"-4.700,-1.200,0.000|-2.700,-1.200,0.000","{""age_band"":""F"",""retrofit_insulation"":true,""wall_construction_type"":""cavity""}"
+Extension 1 Wall 0-11,Zone 1,BuildingElementOpaque,4.05,90,2,2.4,0,0.15,FALSE,FALSE,,"-2.700,4.200,0.000|-4.700,4.200,0.000","{""age_band"":""F"",""retrofit_insulation"":true,""wall_construction_type"":""cavity""}"
+Door 1,Zone 1,BuildingElementOpaque,1.85,90,0.9,2.056,180,0.15,FALSE,TRUE,Wall 0-1,"-2.035,-4.200,0.000|-1.135,-4.200,0.000","{""is_front_door"":true}"
 Pitched Roof (A),Zone 1,BuildingElementOpaque,22.68,40,5.4,5.483,0,5.2,TRUE,FALSE,,"-2.700,4.200,2.000|-2.700,0.000,2.000|2.700,0.000,2.000|2.700,4.200,2.000","{""_slope_pitch_axis"":""orientation"",""insulation_location"":""at_joists"",""insulation_thickness"":270.0}"
 Pitched Roof (B),Zone 1,BuildingElementOpaque,22.68,40,5.4,5.483,180,5.2,TRUE,FALSE,,"-2.700,-0.000,2.000|-2.700,-4.200,2.000|2.700,-4.200,2.000|2.700,-0.000,2.000","{""_slope_pitch_axis"":""orientation"",""insulation_location"":""at_joists"",""insulation_thickness"":270.0}"
-Extension 1 Roof,Zone 1,BuildingElementOpaque,,,,,,,,FALSE,,,"{""age_band"":""F"",""hemie_bundle"":{""bundle_id"":""roof-extension-1"",""bundle_name"":""Extension 1 Roof"",""kind"":""roof"",""parameters"":{""at"":{""x"":0.7,""y"":5.55},""edges"":{""Extension 1 Wall 0-10"":""gable"",""Extension 1 Wall 0-11"":""gable"",""Extension 1 Wall 0-9"":""eaves""},""level"":0,""memberFabric"":{""slope"":{""insulation_location"":""unknown""}},""pitchChoice"":18.4},""role"":""slope:Extension 1 Wall 0-9""}}"
+Extension 1 Roof,Zone 1,BuildingElementOpaque,,,,,,,,FALSE,,,"{""age_band"":""F"",""hemie_bundle"":{""bundle_id"":""roof-extension-1"",""bundle_name"":""Extension 1 Roof"",""kind"":""roof"",""parameters"":{""at"":{""x"":-3.7,""y"":1.5},""edges"":{""Extension 1 Wall 0-10"":""gable"",""Extension 1 Wall 0-11"":""gable"",""Extension 1 Wall 0-9"":""eaves""},""level"":0,""memberFabric"":{""slope"":{""insulation_location"":""unknown""}},""pitchChoice"":24.2},""role"":""slope:Extension 1 Wall 0-9""}}"
 
 Window Elements,,,,,,,,,,,,,,,
 Name,Zone,Type,area,pitch,width,height,orientation360,base_height,linked_wall,frame_area_fraction,free_area_height,mid_height,max_window_open_area,coords,extra_json
-Window 2,Zone 1,BuildingElementTransparent,1.48,90,1.346,1.1,270,1.05,Wall 0-0,,,,,"-2.700,0.673,0.000|-2.700,-0.673,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
-Window 3,Zone 1,BuildingElementTransparent,1.48,90,1.346,1.1,270,3.7,Wall 1-4,,,,,"-2.700,0.673,1.000|-2.700,-0.673,1.000","{""window_sections"":[{""window_type"":""closed""}]}"
-Window 4,Zone 1,BuildingElementTransparent,1.079,90,0.981,1.1,180,1.05,Wall 0-1,,,,,"-0.531,-4.200,0.000|0.450,-4.200,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
-Window 5,Zone 1,BuildingElementTransparent,1.079,90,0.981,1.1,180,1.05,Wall 0-1,,,,,"1.085,-4.200,0.000|2.065,-4.200,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
-Window 6,Zone 1,BuildingElementTransparent,1.079,90,0.981,1.1,180,3.7,Wall 1-5,,,,,"-1.554,-4.200,1.000|-0.573,-4.200,1.000","{""window_sections"":[{""window_type"":""closed""}]}"
-Window 7,Zone 1,BuildingElementTransparent,1.079,90,0.981,1.1,180,3.7,Wall 1-5,,,,,"0.573,-4.200,1.000|1.554,-4.200,1.000","{""window_sections"":[{""window_type"":""closed""}]}"
-Window 8,Zone 1,BuildingElementTransparent,1.836,90,1.669,1.1,0,3.7,Wall 1-7,,,,,"1.535,4.200,1.000|-0.135,4.200,1.000","{""window_sections"":[{""window_type"":""closed""}]}"
-Window 9,Zone 1,BuildingElementTransparent,1.836,90,1.669,1.1,0,1.05,Extension 1 Wall 0-9,,,,,"1.535,6.900,0.000|-0.135,6.900,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
-Window 10,Zone 1,BuildingElementTransparent,0.643,90,0.584,1.1,0,1.05,Wall 0-3,,,,,"-1.708,4.200,0.000|-2.292,4.200,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
-Window 11,Zone 1,BuildingElementTransparent,0.41,90,0.55,0.745,90,1.05,Extension 1 Wall 0-11,,,,,"2.700,5.275,0.000|2.700,5.825,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
+Window 2,Zone 1,BuildingElementTransparent,1.198,90,1.089,1.1,270,3.7,Wall 1-5,,,,,"-2.700,2.044,1.000|-2.700,0.956,1.000","{""window_sections"":[{""window_type"":""closed""}]}"
+Window 3,Zone 1,BuildingElementTransparent,1.198,90,1.089,1.1,270,1.05,Extension 1 Wall 0-9,,,,,"-4.700,2.044,0.000|-4.700,0.956,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
+Window 4,Zone 1,BuildingElementTransparent,1.013,90,0.921,1.1,180,1.05,Wall 0-1,,,,,"-0.471,-4.200,0.000|0.450,-4.200,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
+Window 5,Zone 1,BuildingElementTransparent,1.013,90,0.921,1.1,180,1.05,Wall 0-1,,,,,"1.115,-4.200,0.000|2.035,-4.200,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
+Window 6,Zone 1,BuildingElementTransparent,1.013,90,0.921,1.1,180,3.7,Wall 1-6,,,,,"-1.514,-4.200,1.000|-0.593,-4.200,1.000","{""window_sections"":[{""window_type"":""closed""}]}"
+Window 7,Zone 1,BuildingElementTransparent,1.013,90,0.921,1.1,180,3.7,Wall 1-6,,,,,"0.593,-4.200,1.000|1.514,-4.200,1.000","{""window_sections"":[{""window_type"":""closed""}]}"
+Window 8,Zone 1,BuildingElementTransparent,0.75,90,0.682,1.1,180,1.05,Extension 1 Wall 0-10,,,,,"-4.041,-1.200,0.000|-3.359,-1.200,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
+Window 9,Zone 1,BuildingElementTransparent,1.013,90,0.921,1.1,0,1.05,Wall 0-3,,,,,"1.514,4.200,0.000|0.593,4.200,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
+Window 10,Zone 1,BuildingElementTransparent,1.013,90,0.921,1.1,0,1.05,Wall 0-3,,,,,"-0.593,4.200,0.000|-1.514,4.200,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
+Window 11,Zone 1,BuildingElementTransparent,1.013,90,0.921,1.1,0,3.7,Wall 1-8,,,,,"1.514,4.200,1.000|0.593,4.200,1.000","{""window_sections"":[{""window_type"":""closed""}]}"
+Window 12,Zone 1,BuildingElementTransparent,1.013,90,0.921,1.1,0,3.7,Wall 1-8,,,,,"-0.593,4.200,1.000|-1.514,4.200,1.000","{""window_sections"":[{""window_type"":""closed""}]}"
+Window 13,Zone 1,BuildingElementTransparent,0.75,90,0.682,1.1,0,1.05,Extension 1 Wall 0-11,,,,,"-3.359,4.200,0.000|-4.041,4.200,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
 
 Ground Elements,,,,,,,,,,,,,,
 Name,Zone,Type,area,total_area,width,height,perimeter,floor_type,depth_basement_floor,thickness_walls,base_height,parent_element,coords,extra_json
-Floor,Zone 1,BuildingElementGround,45.36,,,,15.2,Suspended_floor,,0.3,,,"-2.700,4.200,0.000|-2.700,-4.200,0.000|2.700,-4.200,0.000|2.700,4.200,0.000|-1.300,4.200,0.000","{""height_upper_surface"":0.15}"
-Extension 1 Floor,Zone 1,BuildingElementGround,10.8,,,,9.4,Slab_no_edge_insulation,,0.25,0.15,,"2.700,6.900,0.000|-1.300,6.900,0.000|-1.300,4.200,0.000|2.700,4.200,0.000","{""age_band"":""F""}"
+Floor,Zone 1,BuildingElementGround,45.36,,,,13.8,Suspended_floor,,0.3,,,"-2.700,4.200,0.000|-2.700,-1.200,0.000|-2.700,-4.200,0.000|2.700,-4.200,0.000|2.700,4.200,0.000","{""height_upper_surface"":0.15}"
+Extension 1 Floor,Zone 1,BuildingElementGround,10.8,,,,9.4,Slab_no_edge_insulation,,0.25,0.15,,"-4.700,4.200,0.000|-4.700,-1.200,0.000|-2.700,-1.200,0.000|-2.700,4.200,0.000","{""age_band"":""F""}"
 
 Non-Exposed Elements,,,,,,,,,,
 Name,Zone,Type,area,pitch,width,height,base_height,parent_element,coords,extra_json
 Party Wall 0-2,Zone 1,BuildingElementPartyWall,22.26,90,8.4,2.65,,,"2.700,-4.200,0.000|2.700,4.200,0.000","{""party_wall_cavity_type"":""unfilled_unsealed""}"
-Party Wall 1-6,Zone 1,BuildingElementPartyWall,20.16,90,8.4,2.4,,,"2.700,-4.200,1.000|2.700,4.200,1.000","{""party_wall_cavity_type"":""unfilled_unsealed""}"
-Internal Floor 1,Zone 1,BuildingElementAdjacentConditionedSpace,90.72,180,6.735,6.735,,,"-2.700,4.200,1.000|-2.700,-4.200,1.000|2.700,-4.200,1.000|2.700,4.200,1.000|-1.300,4.200,1.000","{""internal_partition_area_basis"":""both_faces""}"
+Party Wall 1-7,Zone 1,BuildingElementPartyWall,20.16,90,8.4,2.4,,,"2.700,-4.200,1.000|2.700,4.200,1.000","{""party_wall_cavity_type"":""unfilled_unsealed""}"
+Internal Floor 1,Zone 1,BuildingElementAdjacentConditionedSpace,90.72,180,6.735,6.735,,,"-2.700,4.200,1.000|-2.700,-1.200,1.000|-2.700,-4.200,1.000|2.700,-4.200,1.000|2.700,4.200,1.000","{""internal_partition_area_basis"":""both_faces""}"
 
 Wet Emitters,,,,,,,,,,
 Name,Zone,Type,subcategory,area,unit_number,base_height,coords,extra_json,space_heat_system
-Radiators 0,Zone 1,WetEmitter,radiator,,8,,"-2.600,3.900,0.000|-2.600,2.700,0.000","{""length"":1.2}",Heating circuit
-Radiators 1,Zone 1,WetEmitter,radiator,,7,,"-2.600,3.900,1.000|-2.600,2.700,1.000","{""length"":1.2}",Heating circuit
+Radiators 0,Zone 1,WetEmitter,radiator,,8,,"2.400,4.100,0.000|1.200,4.100,0.000","{""length"":1.2}",Heating circuit
+Radiators 1,Zone 1,WetEmitter,radiator,,7,,"2.400,4.100,1.000|1.200,4.100,1.000","{""length"":1.2}",Heating circuit
 
 Appliances,,,,,
 Name,Type,appliancekey,base_height,coords,extra_json

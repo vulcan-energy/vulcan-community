@@ -103,6 +103,16 @@ export function layerWrittenFields(extra: Readonly<Record<string, unknown>>): st
   return [...givenOnlyFields].filter((field) => layersWrote(applied, field));
 }
 
+/** The patch that takes the layers off an element, applied or set aside, with each value that they gave. What the assessor typed stays. */
+export function layersRemovedPatch(extra: Readonly<Record<string, unknown>>): Record<string, undefined> {
+  const applied = extra.vulcan_assembly_v1 as VulcanAssemblyV1Envelope | undefined;
+  const keys = applied
+    ? ['vulcan_assembly_v1', ...Object.keys(ASSEMBLY_FABRIC_FIELDS).filter((field) => layersWrote(extra, field)),
+      ...(applied.suspendedHeightUpperSurfaceM !== undefined && sameFabricValue('height_upper_surface', extra.height_upper_surface, applied.suspendedHeightUpperSurfaceM) ? ['height_upper_surface'] : [])]
+    : [ASSEMBLY_SET_ASIDE_KEY, ...layerWrittenFields(extra)];
+  return Object.fromEntries(keys.map((key) => [key, undefined]));
+}
+
 /** Whether the applied layers wrote the element's value of `field`: it is the layers', not a typed one, and to clear it sets the layers aside. */
 export function layersWrote(extra: Readonly<Record<string, unknown>>, field: string): boolean {
   const envelope = extra.vulcan_assembly_v1;

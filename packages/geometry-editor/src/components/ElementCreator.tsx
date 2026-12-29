@@ -153,9 +153,7 @@ import {
   thermalBridgeLinearHasPositiveRun,
 } from '../lib/thermalBridgeLinearGeometry';
 import {
-  getServiceLineLengthFromCoordinates,
   isServiceLineElementType,
-  normalizeServiceLineCoordinatesForMode,
   serviceLineModeFromShapeValue,
   serviceLineShapeValueForMode,
 } from '../lib/serviceLineDrawModes';
@@ -209,6 +207,7 @@ import { useMvhrDuctTerminalManager } from './MvhrDuctTerminalManager';
 import {
   computeAutoDormerBundleName,
   getDormerBundleElementIds,
+  DORMER_SECTION_ROLES,
   getDormerBundleInfo,
   getDormerBundleMetadata,
   getDormerBundleName,
@@ -533,8 +532,10 @@ import { contextGeneratedNote, isContextGeneratedElement } from '../lib/developm
 import { LazyInlineFallback } from './LazyModuleFallback';
 import type { AssemblyElementMode } from '../lib/assemblyTypes';
 import { layersToLike, layersToLikeText } from '../lib/layersToLike';
-import { ASSEMBLY_SET_ASIDE_KEY, parseVulcanAssemblyV1FromExtraJson, setAsideAssemblyEnvelope, typedFabricOverride } from '../lib/assemblyAppliedUi';
+import { ASSEMBLY_SET_ASIDE_KEY, layersRemovedPatch, parseVulcanAssemblyV1FromExtraJson, setAsideAssemblyEnvelope, typedFabricOverride } from '../lib/assemblyAppliedUi';
 import type { GroundFloorType } from '../lib/groundFloor';
+import { useKeepMaterial } from './MaterialSelect';
+import { libraryOfModel } from '../lib/materialList';
 import { PanelTitleHelp, Tooltip } from './Tooltip';
 import { createElementCreatorFieldPresentationResolver } from './elementCreatorFieldPresentation';
 import { onlyHeatingCircuit, syncSpaceHeatSystemZoneNameInExtraJson } from '../lib/spaceHeatSystemSync';
@@ -937,6 +938,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
   const { hemDatabaseProducts, constructionBands, zoneAreaSplit } = targetRulesNow;
   const wholeBasement = groundUWholeBasement(targetRulesNow);
   const existingBuilding = targetRulesNow.constructionBands;
+  const bundledAssemblyLibrary = useGeometryStore((s) => s.bundledAssemblyLibrary);
   const setBundledAssemblyLibrary = useGeometryStore((s) => s.setBundledAssemblyLibrary);
   // On a target whose systems take HEM Database products, the product slot picker is the only
   // product source: the host's sample/catalogue source switch does not apply.
@@ -976,7 +978,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
   const flipElementOrientation = useGeometryStore((s) => s.flipElementOrientation);
   const isElementNameManual = useGeometryStore((s) => s.isElementNameManual);
   const resetElementNameToAuto = useGeometryStore((s) => s.resetElementNameToAuto);
-  const convertThermalBridgeLineMode = useGeometryStore((s) => s.convertThermalBridgeLineMode);
+  const convertServiceLineMode = useGeometryStore((s) => s.convertServiceLineMode);
   const getElementById = useGeometryStore((s) => s.getElementById);
   const getZoneById = useGeometryStore((s) => s.getZoneById);
   const spaceLabelIds = useGeometryStore((s) => s.spaceLabelIds);
@@ -997,6 +999,8 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
     (s) => selection?.id ? (s.elementsById[selection.id]?._v ?? 0) : -1
   );
   const allElements = useMemo(() => Object.values(elementsById) as Element[], [elementsById]);
+  const modelLibrary = useMemo(() => libraryOfModel(bundledAssemblyLibrary, allElements), [bundledAssemblyLibrary, allElements]);
+  const keepMaterial = useKeepMaterial();
   // Under construction bands, only the heat capacity bands this element's construction takes.
   const selectedId = selection?.id;
   const buildType = statedBuildType(modelSettings);
@@ -3326,17 +3330,17 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
         window: null,
       };
     }
-    const pickByRoles = (roles: DormerBundleRole[]) =>
+    const pickByRoles = (roles: readonly DormerBundleRole[]) =>
       selectedDormerBundleElements.find((element) => {
         const role = getDormerBundleInfo(element)?.role;
         return role ? roles.includes(role) : false;
       }) ?? null;
 
     return {
-      frontWall: pickByRoles(['front-wall-anchor']),
-      cheekWalls: pickByRoles(['left-cheek-wall', 'right-cheek-wall']),
-      roofs: pickByRoles(['roof', 'front-roof', 'left-roof', 'right-roof']),
-      window: pickByRoles(['window']),
+      frontWall: pickByRoles(DORMER_SECTION_ROLES.front_wall),
+      cheekWalls: pickByRoles(DORMER_SECTION_ROLES.cheek_walls),
+      roofs: pickByRoles(DORMER_SECTION_ROLES.roofs),
+      window: pickByRoles(DORMER_SECTION_ROLES.window),
     };
   }, [selectedDormerBundleElements, selectedDormerMetadata]);
 
@@ -3409,10 +3413,15 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
           groundFloorType={target.element.type === 'BuildingElementGround' ? target.groundFloorType : undefined}
           workspaceResourcePort={workspaceResourcePort}
           externalDetailCataloguePort={externalDetailCataloguePort}
+          modelLibrary={modelLibrary}
           onLibrarySaved={setBundledAssemblyLibrary}
+          onAddMaterial={keepMaterial}
           moreSlot={assemblyMoreSlots[target.moreKey] ?? null}
           hideEmptyRows={hemieWallLayers && target.element.id === thermalElement?.id}
-          onApply={(patch) => target.apply(aside ? { [ASSEMBLY_SET_ASIDE_KEY]: patch.vulcan_assembly_v1 } : patch, aside)}
+          onApply={(patch) => target.apply(!patch ? layersRemovedPatch(readExtraJsonRecord(target.extra))
+            : aside ? { [ASSEMBLY_SET_ASIDE_KEY]: patch.vulcan_assembly_v1 }
+              // What the layers gave before goes with them: the height of a void that is removed.
+              : { ...layersRemovedPatch(readExtraJsonRecord(target.extra)), ...patch }, aside)}
         />
       </React.Suspense>
     );
@@ -3443,6 +3452,8 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
   const applySelectedElementLayers = (patch: Record<string, unknown>, setAsideOnly: boolean) => {
     if (selection?.type !== 'element') return;
     const el = getElementById(selection.id);
+    // With its layers gone, the element stays on Layers for the next one.
+    setThermalMethodChosen(thermalEntry ?? null);
     const nextExtra = { ...readExtraJsonRecord(el?.extra_json), ...patch };
     if (!setAsideOnly && el?.type === 'BuildingElementGround') {
       // The converter works the U-value out from the build-up's resistance and the whole ground
@@ -4612,20 +4623,7 @@ const ElementCreatorContent: React.FC<ElementCreatorProps & { selection: NonNull
                       const el = getElementById(selection.id);
                       if (!el) return;
                       if (isServiceLineElementType(elementType)) {
-                        const nextMode = serviceLineModeFromShapeValue(shape);
-                        if (elementType === 'ThermalBridgeLinear') {
-                          convertThermalBridgeLineMode(el.id, nextMode);
-                          return;
-                        }
-                        const nextCoords = normalizeServiceLineCoordinatesForMode(
-                          el.coordinates as Array<{ x: number; y: number; z: number }> | undefined,
-                          nextMode,
-                        );
-                        if (!nextCoords) return;
-                        updateElement(el.id, {
-                          coordinates: nextCoords,
-                          length: getServiceLineLengthFromCoordinates(nextCoords),
-                        } as Partial<Element>);
+                        convertServiceLineMode(el.id, serviceLineModeFromShapeValue(shape));
                         return;
                       }
 

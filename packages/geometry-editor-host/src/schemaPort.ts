@@ -22,7 +22,6 @@ export interface GeometrySchemaParameterInfo {
   parentKeys: readonly string[];
   param: GeometrySchemaNode;
   variants?: readonly string[];
-  source?: 'schema' | 'hem_guidance';
 }
 
 /**
@@ -242,6 +241,9 @@ export function targetSchemaMode(port?: GeometrySchemaPort): GeometrySchemaMode 
   return port?.targetSchemaMode?.() ?? 'fhs';
 }
 
+/** The ventilation design loads: no engine reads them, and saved models hold the values that Vulcan's defaults wrote. */
+export const UNREAD_VENTILATION_LOADS = ['design_zone_heating_covered_by_mech_vent', 'design_zone_cooling_covered_by_mech_vent'];
+
 /**
  * The host's rules over the defaults: model-validity checks run for every target, the FHS input
  * rules and Building Regulations checks for an FHS target, nothing is excluded or hidden,
@@ -261,8 +263,8 @@ export function targetRules(
     liveTargetCheck: false,
     targetLabel: 'this HEM version',
     // A heating system's floor area: only HEM:EPC on an existing building reads it (`editorTargetRules`).
-    hiddenFields: { System: ['heated_floor_area'] },
-    derivedFields: {},
+    hiddenFields: { System: ['heated_floor_area'], MechanicalVentilation: UNREAD_VENTILATION_LOADS },
+    derivedFields: { MechanicalVentilation: UNREAD_VENTILATION_LOADS },
     optionalFields: {},
     hemDatabaseProducts: false,
     requiredMetadataRows: [],

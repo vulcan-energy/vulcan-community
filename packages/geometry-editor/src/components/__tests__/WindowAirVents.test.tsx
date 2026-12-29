@@ -1,11 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import type { Element } from '../../geometry/types';
 import { createGeometryStore, GeometryStoreProvider } from '../../stores/geometryStore';
+import { GeometryEditorServicePortsProvider } from '../../../../geometry-editor-host/src/editorServicePorts';
+import { unavailableGeometryWorkspaceResourcePort } from '../../../../geometry-editor-host/src/workspaceResourcePort';
+import { canonicalGeometrySchemaPort } from '../../lib/geometrySchemaPort';
+import { MultiSelectPanel } from '../MultiSelectPanel';
 import { WindowAirVents } from '../WindowAirVents';
 import { opensToOutsideAir } from '../../lib/snapUtils';
 import { asOlderWriter } from '../../lib/__tests__/olderWriter';
@@ -40,6 +44,65 @@ it('names the air vents already in the window; each selects its vent', async () 
   const store = renderVents([vent]);
   await userEvent.setup().click(screen.getByRole('button', { name: 'Vent 1' }));
   expect(store.getState().selection).toMatchObject({ id: 'v1' });
+});
+
+describe('several windows selected', () => {
+  const windowAt = (id: string, x: number, of: object = {}) => ({ ...window, id, name: id, coordinates: [{ x, y: 0, z: 0 }, { x: x + 1, y: 0, z: 0 }], ...of }) as Element;
+  const vent = { id: 'v1', name: 'Vent 1', type: 'Vents', parent_element: 'A', area_cm2: 25, mid_height_air_flow_path: 1.5, coordinates: [{ x: 0.5, y: 0, z: 0 }] } as unknown as Element;
+  const upstairs = { ...wall, id: 'up', name: 'Upstairs', base_height: 2.5, coordinates: [{ x: 0, y: 0, z: 1 }, { x: 5, y: 0, z: 1 }] } as Element;
+  const party = { ...wall, id: 'party', name: 'Party', type: 'BuildingElementPartyWall' } as Element;
+  const open = (all: Element[], selected: string[], constructionBands = true) => {
+    const schemaPort = { ...canonicalGeometrySchemaPort, targetRules: () => ({ constructionBands }) } as never;
+    const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort });
+    store.getState().addZone({ name: 'Zone 1', floorArea: 20, height: 2.5, volume: 50 });
+    const zoneId = store.getState().zones[0]!.id;
+    store.setState({ elementsById: Object.fromEntries(all.map((e) => [e.id, { ...e, zoneId }])), elementIds: all.map((e) => e.id), selectedElementIds: selected, defaultsLoading: false } as never);
+    store.getState().saveToHistory('opened');
+    const panel = (ids: string[]) => (
+      <GeometryEditorServicePortsProvider schemaPort={schemaPort} workspaceResourcePort={unavailableGeometryWorkspaceResourcePort}>
+        <GeometryStoreProvider store={store}><MultiSelectPanel selectedElementIds={ids} onDelete={() => {}} /></GeometryStoreProvider>
+      </GeometryEditorServicePortsProvider>
+    );
+    const view = render(panel(selected));
+    return { store, vents: () => Object.values(store.getState().elementsById).filter((e) => e.type === 'Vents'), show: () => view.rerender(panel(store.getState().selectedElementIds)) };
+  };
+  const all = [wall, upstairs, party, windowAt('A', 0), windowAt('B', 1.5),
+    windowAt('C', 3, { parent_element: 'Upstairs', base_height: 3.4, mid_height: 4, coordinates: [{ x: 3, y: 0, z: 1 }, { x: 4, y: 0, z: 1 }] }),
+    windowAt('D', 4), windowAt('E', 1, { parent_element: 'Party' }), vent];
+
+  it.each([true, false])('adds one, on a click only, to each that has none and takes one; then their area is typed once (existing home: %s)', async (existing) => {
+    const user = userEvent.setup();
+    // D is not selected. E is in a party wall.
+    const { store, vents, show } = open(all, ['A', 'B', 'C', 'E'], existing);
+    expect(screen.getByText('1 of 3 windows')).toBeInTheDocument();
+    expect(vents()).toHaveLength(1);
+    await user.click(screen.getByRole('button', { name: 'Add trickle vent to 2 windows' }));
+    const added = vents().filter((e) => e.id !== 'v1');
+    expect(added.map((e) => [e.parent_element, (e as { mid_height_air_flow_path?: number }).mid_height_air_flow_path])).toEqual([['B', 1.5], ['C', 4]]);
+    expect(store.getState().selectedElementIds).toEqual(added.map((e) => e.id));
+    show();
+    const area = screen.getByRole('textbox', { name: /^Area/ });
+    expect(area).toHaveValue('');
+    // No area was invented: each new vent says that it is missing.
+    for (const { id } of added) expect(store.getState().elementsById[id]).toMatchObject({ area_cm2: undefined });
+    await user.type(area, '40{Enter}');
+    expect(added.map(({ id }) => (store.getState().elementsById[id] as { area_cm2?: number }).area_cm2)).toEqual([40, 40]);
+    expect(vents().find((e) => e.id === 'v1')).toMatchObject({ area_cm2: 25 });
+  });
+
+  it('takes every new vent back with one undo', async () => {
+    const { store, vents } = open(all, ['A', 'B', 'C']);
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Add trickle vent to 2 windows' }));
+    expect(vents()).toHaveLength(3);
+    act(() => store.getState().undo());
+    expect(vents().map((e) => e.id)).toEqual(['v1']);
+  });
+
+  it('has no button where each has one, and no row where none takes one', () => {
+    open([...all, { ...vent, id: 'v2', name: 'Vent 2', parent_element: 'B' } as Element], ['A', 'B']);
+    expect(screen.getByText('2 of 2 windows')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Add trickle vent/ })).toBeNull();
+  });
 });
 
 it('a window opens to outside air unless its wall is a party wall or a wall to an unheated space', () => {

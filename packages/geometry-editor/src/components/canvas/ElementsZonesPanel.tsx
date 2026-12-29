@@ -100,6 +100,9 @@ export type GeometryCanvasPeople = Readonly<{
   onFollow: (key: string) => void;
 }>;
 
+/** The elements a To check row is about: more than one, or the one it opens. */
+const aboutElements = (item: GeometrySourceComparisonCheckItem): readonly string[] => item.elementIds ?? [item.target?.elementId ?? ''];
+
 const NO_COLLEAGUES: readonly GeometryCanvasRemoteSelection[] = [];
 const NO_BUILD_ERROR_ITEMS: readonly BuildErrorItem[] = [];
 
@@ -510,10 +513,10 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
     },
     [sourceComparisonPort, sourceComparisonSnapshot.revision],
   );
-  // The search narrows them as it narrows every row: by the row's words and the name of the element it is about.
+  // The search narrows them as it narrows every row: by the row's words and the names of the elements it is about.
   const shownCheckItems = useMemo(() => {
     const query = debouncedSearchQuery.toLowerCase();
-    return checkItems.filter((item) => `${item.label} ${item.detail} ${elementsById[item.target?.elementId ?? '']?.name ?? ''}`.toLowerCase().includes(query));
+    return checkItems.filter((item) => `${item.label} ${item.detail} ${aboutElements(item).map((id) => elementsById[id]?.name ?? '').join(' ')}`.toLowerCase().includes(query));
   }, [checkItems, debouncedSearchQuery, elementsById]);
   const zoneHasComparisonInfo = useCallback(
     (zoneId: string) => {
@@ -526,7 +529,7 @@ export const ElementsZonesPanel = memo(function ElementsZonesPanel({
   const elementHasComparisonInfo = useCallback(
     (element: Element) => {
       void sourceComparisonSnapshot.revision;
-      return !checkItems.some((item) => item.target?.elementId === element.id) && (sourceComparisonPort.elementInfo(element.id)?.items.length ?? 0) > 0;
+      return !checkItems.some((item) => aboutElements(item).includes(element.id)) && (sourceComparisonPort.elementInfo(element.id)?.items.length ?? 0) > 0;
     },
     [checkItems, sourceComparisonPort, sourceComparisonSnapshot.revision],
   );

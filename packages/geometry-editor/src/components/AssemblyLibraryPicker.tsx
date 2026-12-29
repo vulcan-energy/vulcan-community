@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import React, { useState } from 'react';
+import React from 'react';
 import { SearchableDescribedSelect, type SearchableDescribedOption } from './SearchableDescribedSelect';
 import type { BundledAssemblyLibrary } from '../lib/assemblyLibrary';
 import { assemblyProvenanceLabel, assemblySearchHaystack } from '../lib/assemblyNaming';
@@ -57,7 +57,6 @@ export const AssemblyLibraryPicker: React.FC<AssemblyLibraryPickerProps> = ({
   triggerSize,
   'aria-label': ariaLabel,
 }) => {
-  const [closeSignal, setCloseSignal] = useState(0);
   const option = (row: AssemblyExample): SearchableDescribedOption | null => {
     const aside = figure(row);
     if (offeredOnly && aside === null) return null;
@@ -105,15 +104,14 @@ export const AssemblyLibraryPicker: React.FC<AssemblyLibraryPickerProps> = ({
         if (id === value) return;
         onPick(library?.examples.find((row) => row.id === id) ?? null);
       }}
-      closeMenuSignal={closeSignal}
-      menuFooter={onSave ? (
+      menuFooter={onSave ? (close) => (
         <button
           type="button"
           className="btn btn-ghost btn-small"
           disabled={saveDisabled}
           onClick={() => {
             onSave();
-            setCloseSignal((n) => n + 1);
+            close();
           }}
         >
           Save these layers as a build-up

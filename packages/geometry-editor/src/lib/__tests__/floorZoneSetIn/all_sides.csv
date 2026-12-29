@@ -1,0 +1,47 @@
+Metadata,,,,,,,,,,,,,
+GlobalOrientationOffset,0,,,,,,,,,,,,,
+VulcanCsvVersion,7,,,,,,,,,,,,,
+VulcanWriter,43,,,,,,,,,,,,,
+TargetBundleId,rust-fhs-a7-62d3df70-c5ba2673,,,,,,,,,,,,,
+DefaultsPath,input/defaults/defaults_template.json,,,,,,,,,,,,,
+DefaultAssemblyWall,,,,,,,,,,,,,,
+DefaultAssemblyRoof,,,,,,,,,,,,,,
+DefaultAssemblyGroundFloor,,,,,,,,,,,,,,
+GroundFloorArea,48,,,,,,,,,,,,,
+ColdWaterSource,mains water,,,,,,,,,,,,,
+AirPermeability_ventilation_zone_height,2.4,,,,,,,,,,,,,
+Ventilation_ventilation_zone_base_height,0,,,,,,,,,,,,,
+BuildingLength,8,,,,,,,,,,,,,
+BuildingWidth,6,,,,,,,,,,,,,
+General_storeys_in_dwelling,1,,,,,,,,,,,,,
+,,,,,,,,,,,,
+Zone,,,,,,,,,,,,,
+Name,Type,volume,floor_area,height,simplified thermal bridging,livingroom_area,restofdwelling_area
+z,Zone,115.2,48,2.4,FALSE,,
+
+Exposed Elements,,,,,,,,,,,,,,
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
+G S,z,BuildingElementOpaque,19.2,90,8,2.4,,0,,FALSE,,"0.000,0.000,0.000|8.000,0.000,0.000","{""_name_auto_sync"":false}"
+G E,z,BuildingElementOpaque,14.4,90,6,2.4,,0,,FALSE,,"8.000,0.000,0.000|8.000,6.000,0.000","{""_name_auto_sync"":false}"
+G N,z,BuildingElementOpaque,19.2,90,8,2.4,,0,,FALSE,,"8.000,6.000,0.000|0.000,6.000,0.000","{""_name_auto_sync"":false}"
+G W,z,BuildingElementOpaque,14.4,90,6,2.4,,0,,FALSE,,"0.000,6.000,0.000|0.000,0.000,0.000","{""_name_auto_sync"":false}"
+U S,z,BuildingElementOpaque,17.82,90,7.84,2.4,,2.4,,FALSE,,"0.080,0.080,1.000|7.920,0.080,1.000","{""_name_auto_sync"":false}"
+U E,z,BuildingElementOpaque,14.02,90,5.84,2.4,,2.4,,FALSE,,"7.920,0.080,1.000|7.920,5.920,1.000","{""_name_auto_sync"":false}"
+U N,z,BuildingElementOpaque,18.82,90,7.84,2.4,,2.4,,FALSE,,"7.920,5.920,1.000|0.080,5.920,1.000","{""_name_auto_sync"":false}"
+U W,z,BuildingElementOpaque,14.02,90,5.84,2.4,,2.4,,FALSE,,"0.080,5.920,1.000|0.080,0.080,1.000","{""_name_auto_sync"":false}"
+Roof 1 U S slope,z,BuildingElementOpaque,14.37,45,4.92,4.13,180,4.8,TRUE,FALSE,,"0.080,0.080,2.000|7.920,0.080,2.000|5.000,3.000,2.000|3.000,3.000,2.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1-1"",""role"":""slope:U S"",""shape"":""hipped"",""parameters"":{""level"":1,""at"":{""x"":2,""y"":1},""outline"":[{""x"":0.08,""y"":0.08},{""x"":7.92,""y"":0.08},{""x"":7.92,""y"":5.92},{""x"":0.08,""y"":5.92}],""eaves"":4.8},""bundle_name"":""Roof 1""},""_name_auto_sync"":false}"
+Roof 1 U E slope,z,BuildingElementOpaque,8.53,45,2.92,4.13,90,4.8,TRUE,FALSE,,"7.920,0.080,2.000|7.920,5.920,2.000|5.000,3.000,2.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1-1"",""role"":""slope:U E"",""shape"":""hipped""},""_name_auto_sync"":false}"
+Roof 1 U N slope,z,BuildingElementOpaque,14.37,45,4.92,4.13,0,4.8,TRUE,FALSE,,"7.920,5.920,2.000|0.080,5.920,2.000|3.000,3.000,2.000|5.000,3.000,2.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1-1"",""role"":""slope:U N"",""shape"":""hipped""},""_name_auto_sync"":false}"
+Roof 1 U W slope,z,BuildingElementOpaque,8.53,45,2.92,4.13,270,4.8,TRUE,FALSE,,"0.080,5.920,2.000|0.080,0.080,2.000|3.000,3.000,2.000","{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1-1"",""role"":""slope:U W"",""shape"":""hipped""},""_name_auto_sync"":false}"
+
+Window Elements,,,,,,,,,,,,,,
+Name,Zone,Type,area,pitch,width,height,orientation360,base_height,linked_wall,frame_area_fraction,free_area_height,mid_height,max_window_open_area,coords,extra_json
+Win,z,BuildingElementTransparent,1,90,1,1,180,3.3,U S,,,,,"2.000,0.080,1.000|3.000,0.080,1.000","{""_name_auto_sync"":false}"
+
+Ground Elements,,,,,,,,,,,,,,
+Name,Zone,Type,area,total_area,width,height,perimeter,floor_type,depth_basement_floor,thickness_walls,base_height,parent_element,coords,extra_json
+Floor,z,BuildingElementGround,48,,,,28,Slab_no_edge_insulation,,,,,"0.000,0.000,0.000|8.000,0.000,0.000|8.000,6.000,0.000|0.000,6.000,0.000","{""_name_auto_sync"":false}"
+
+Thermal Bridging Elements,,,,,,,,,
+Name,Zone,Type,heat_transfer_coeff,length,linear_thermal_transmittance,parent_element,coords,extra_json
+TB,z,ThermalBridgeLinear,,7.84,0.07,,"0.080,0.080,1.000|7.920,0.080,1.000","{""floor_id"":0,""_name_auto_sync"":false}"

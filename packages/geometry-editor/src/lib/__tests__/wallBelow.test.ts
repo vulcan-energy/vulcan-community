@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Element, Floor } from '../../geometry/types';
 import { buildGeometry3DPrimitives } from '../geometry3dMapper';
-import { wallBelowIssue } from '../wallBelow';
+import { edgeWallsTop, wallBelowIssue } from '../wallBelow';
 import { createGeometryStore } from '../../stores/geometryStore';
 import { registerFakeFabricPresets } from './fakeFabricPresets';
 
@@ -124,5 +124,20 @@ describe.each([0, 37])('a wall on the wall below it, on a plan at %i°', (bearin
     // Drawn on the storey over its walls, the draw path stored that storey's base, 2.7 m.
     const drawnOver = { ...plane('drawn roof', 0, square(1, [6, 0, 10, 4])), base_height: 2.7 } as Element;
     expect(prismBase([...elements, drawnOver], floorsOf(2), 'drawn roof')).toBeCloseTo(2.4, 9);
+  });
+
+  it('a flat roof beside a storey over part of the house: at the top of the walls along it, not of those under the storey', () => {
+    const { elements, square } = plan(bearing, 1, 0);
+    // Under the storey over the first 3 m, 0.25 m higher: the step of the walls that run on under the roof.
+    const stepped = elements.map((e) => {
+      const from = { 'H0 south': [0, 0.5], 'H0 north': [0.5, 1] }[e.name];
+      const face = from && { kind: 'profiled-line-face', set_by: 'floor-zone', bottom_profile: [{ t: 0, h: 0 }, { t: 1, h: 0 }],
+        top_profile: from[0] === 0 ? [{ t: 0, h: 2.95 }, { t: 0.5, h: 2.95 }, { t: 0.5, h: 2.7 }, { t: 1, h: 2.7 }] : [{ t: 0, h: 2.7 }, { t: 0.5, h: 2.7 }, { t: 0.5, h: 2.95 }, { t: 1, h: 2.95 }] };
+      return (face ? { ...e, height: 2.83, extra_json: { geometry_face: face } } : e.name === 'H0 west' ? { ...e, height: 2.95 } : e) as Element;
+    });
+    const roof = { ...plane('roof', 0, square(1, [3, 0, 6, 6])), base_height: 2.95 } as Element;
+    expect(edgeWallsTop(roof.coordinates, 0, [...stepped, roof])).toBeCloseTo(2.7, 9);
+    const room = { ...plane('room', 180, square(1, [0, 0, 3, 6])), base_height: 2.95 } as Element;
+    expect(edgeWallsTop(room.coordinates, 0, [...stepped, room])).toBeCloseTo(2.95, 9);
   });
 });

@@ -97,6 +97,7 @@ import { fabricModelOf, hemieConstructionKeys, hemieConstructionType, hemieHeatC
 import { entryMethod, hemieWallFieldPlacement, hemieWallMoreLabels, inferThermalEntry, inferThermalMethod, switchClears, takesConstructionResistance, thermalEntries, thermalEntrySwitchPatch, thermalMethods, windowEnteredFields, type ThermalEntry } from '../lib/thermalMethod';
 import { inferOpaqueSubtype } from '../lib/assemblyFabric';
 import { CompactSegmentedControl } from './WindowDetailControls';
+import { SelectedWindowsAirVents } from './WindowAirVents';
 import { partGlazingBulkNote } from '../lib/partGlazingGroups';
 import { glazingSectionBulkWindows, isConservatoryRoofGlazing, isRoofKneeWall } from '../lib/hemieBundles';
 import { useTargetRules } from '../hooks/useTargetRules';
@@ -1269,7 +1270,9 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
   const [rotateDirection, setRotateDirection] = useState<'clockwise' | 'counter-clockwise'>('clockwise');
   const [rotateAngle, setRotateAngle] = useState<string>('90');
 
-  const [assemblyLibrary, setAssemblyLibrary] = useState<BundledAssemblyLibrary | null>(null);
+  const [loadedLibrary, setAssemblyLibrary] = useState<BundledAssemblyLibrary | null>(null);
+  // The open model's library follows a library update.
+  const assemblyLibrary = useGeometryStore((s) => s.bundledAssemblyLibrary) ?? loadedLibrary;
   const [assemblyLibraryError, setAssemblyLibraryError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -1786,14 +1789,15 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
             groundFloorType: el.type === 'BuildingElementGround' ? el.floor_type : null,
           },
         );
-        if (comp.errors.length > 0 || Object.keys(comp.patch).length === 0) continue rows;
-        figures.push(mode === 'BuildingElementGround' ? comp.preview.r : comp.preview.u);
+        if (Object.keys(comp.patch).length === 0) continue rows;
+        // Layers that lack a material apply, and give no figure: each element says which layer.
+        if (comp.errors.length === 0) figures.push(mode === 'BuildingElementGround' ? comp.preview.r : comp.preview.u);
         patches[el.id] = comp.patch;
       }
       const lo = Math.min(...figures).toFixed(2);
       const hi = Math.max(...figures).toFixed(2);
       const range = lo === hi ? lo : `${lo}–${hi}`;
-      picks.set(row.id, { patches, figure: constructionLibraryType === 'ground_floor' ? `R_f ${range}` : range });
+      picks.set(row.id, { patches, figure: figures.length === 0 ? '' : constructionLibraryType === 'ground_floor' ? `R_f ${range}` : range });
     }
     return picks;
   }, [arealHeatCapacity, assemblyLibrary, constructionLibraryType, constructionTargetElements]);
@@ -3310,6 +3314,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
           activeWindowRiskShadingIds,
         )}
   </>;
+  const ventsRow = <SelectedWindowsAirVents windows={activeWindowSurfaceElements} />;
   const windowInputRow = (input: WindowTargetInput) => (input === 'opening' || input === 'opening_type' ? activeWindowSurfaceElements : activeWindowRiskShadingElements).length > 0 && (
           <React.Fragment key={input}>
             {input === 'opening' ? renderOpeningChoiceRows() : input === 'opening_type' ? <>
@@ -3794,7 +3799,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
           </div>
         )}
         {constructionBands ? <>
-          <div className="field-group">{windowInputRow('opening_type')}{partGlazingNotes}{securityRiskRow}</div>
+          <div className="field-group">{windowInputRow('opening_type')}{partGlazingNotes}{ventsRow}{securityRiskRow}</div>
           <div className="field-group">{hostFabricRows}{windowThermalRows}</div>
           <div className="field-group">
             <div className="element-label">Shading close to the window</div>
@@ -3806,6 +3811,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
           {windowThermalRows}
           {securityRiskRow}
           {windowTargetInputs(constructionBands).map(windowInputRow)}
+          {ventsRow}
           {overheatingRows}
         </>}
 
@@ -4113,7 +4119,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
               (value) => applyElementPatches((el) => (isVent(el) ? { parent_element: value || null } as Partial<Element> : null)),
             )}
             {renderNumberRow('ventMidHeight', 'Mid height air flow path (m)', ventMidHeightSummary, true, 'e.g. 1.50', (el, value) => isVent(el) ? { mid_height_air_flow_path: value } : null)}
-            {renderNumberRow('ventAreaCm2', 'Area (cm²)', ventAreaSummary, true, 'e.g. 4000', (el, value) => isVent(el) ? { area_cm2: value } : null)}
+            {renderNumberRow('ventAreaCm2', 'Area (cm²)', ventAreaSummary, true, 'e.g. 40', (el, value) => isVent(el) ? { area_cm2: value } : null)}
           </div>
         )}
 
@@ -4341,7 +4347,7 @@ export const MultiSelectPanel: React.FC<MultiSelectPanelProps> = ({
                     onChange={() => undefined}
                   />
                 )}
-                {assemblyLibraryError && (
+                {assemblyLibraryError && !assemblyLibrary && (
                   <div className="multi-select-error">{assemblyLibraryError}</div>
                 )}
               </div>

@@ -1,7 +1,7 @@
 Metadata,,,,,,,,,,,,,
 GlobalOrientationOffset,0,,,,,,,,,,,,,
 VulcanCsvVersion,1,,,,,,,,,,,,,
-VulcanWriter,40,,,,,,,,,,,,,
+VulcanWriter,42,,,,,,,,,,,,,
 DesignFactsStated,TRUE,,,,,,,,,,,,,
 TypedHeightIsCeiling,TRUE,,,,,,,,,,,,,
 TargetBundleId,python-epc-0.13.2-6367f1ec-18032feb,,,,,,,,,,,,,

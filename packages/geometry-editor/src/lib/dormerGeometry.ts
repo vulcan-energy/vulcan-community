@@ -299,6 +299,14 @@ function roundToThreeDecimals(value: number): number {
   return Math.round(value * 1000) / 1000;
 }
 
+/** The parts of a dormer that share one fabric (`thermal_overrides`), by their role. */
+export const DORMER_SECTION_ROLES: Readonly<Record<keyof DormerThermalOverrides, readonly DormerBundleRole[]>> = {
+  front_wall: ['front-wall-anchor'],
+  cheek_walls: ['left-cheek-wall', 'right-cheek-wall'],
+  roofs: ['roof', 'front-roof', 'left-roof', 'right-roof'],
+  window: ['window'],
+};
+
 const DORMER_STRUCTURAL_EXTRA_JSON_KEYS = new Set(['dormer_bundle', 'geometry_face', 'parent_netting_area']);
 
 function sanitizeDormerThermalExtraJson(
@@ -359,7 +367,12 @@ export function dormerThermalOverrideAfterEdit(
 ): Record<string, unknown> | undefined {
   const edited = sanitizeDormerThermalExtraJson(editedExtraJson);
   const base = currentOverride ?? sanitizeDormerThermalExtraJson(representativeExtraJson);
-  return edited && dropAssemblyEnvelopeOnFabricOverride(elementType, base, edited, arealHeatCapacity);
+  if (!base) return edited;
+  return {
+    // A rebuild keeps what a member has (`mergeDormerExtraJson`): a value that the edit takes off is written as none.
+    ...Object.fromEntries(Object.keys(base).map((key) => [key, undefined])),
+    ...dropAssemblyEnvelopeOnFabricOverride(elementType, base, edited ?? {}, arealHeatCapacity),
+  };
 }
 
 type DormerLinePoint = { x: number; y: number; z: number };
@@ -2147,7 +2160,8 @@ export function mergeDormerExtraJson(existing: Record<string, unknown> | undefin
   delete preserved.dormer_bundle;
   delete preserved.geometry_face;
   delete preserved.parent_netting_area;
-  return { ...preserved, ...(next || {}) };
+  // A value that the edit takes off is `undefined` in the draft (`dormerThermalOverrideAfterEdit`).
+  return Object.fromEntries(Object.entries({ ...preserved, ...next }).filter(([, value]) => value !== undefined));
 }
 
 /**

@@ -7,8 +7,6 @@ import { readExplicitTbLineMode, type TbLineMode } from './thermalBridgeLineMode
 
 /** Same threshold as 3D “vertical in plan” thermal bridge rendering. */
 export const THERMAL_BRIDGE_PLAN_LEN_EPS_M = 1e-3;
-/** The rise a vertical bridge takes when it has no length of its own (a new one, or a point). */
-export const DEFAULT_THERMAL_BRIDGE_VERTICAL_RISE_M = 1.0;
 
 function finiteNum(n: unknown): n is number {
   return typeof n === 'number' && Number.isFinite(n);
@@ -89,12 +87,10 @@ export function normalizeThermalBridgeLineCoordinatesForMode(
   const verticalSource = planLen < THERMAL_BRIDGE_PLAN_LEN_EPS_M && Math.abs(z1 - z0) >= THERMAL_BRIDGE_PLAN_LEN_EPS_M;
 
   if (mode === 'vertical') {
-    // It keeps its drawn length: HEM multiplies the psi by it.
-    // A line too short to keep a length at the stored 0.01 m step takes the default rise.
-    const dz = roundToTwoDecimals(physicalLength) > 0 ? physicalLength : DEFAULT_THERMAL_BRIDGE_VERTICAL_RISE_M;
+    // It keeps its drawn length: HEM multiplies the psi by it. A line with none stays without one, and is asked for it.
     return [
       { x: roundToTwoDecimals(a.x), y: roundToTwoDecimals(a.y), z: roundToTwoDecimals(bottomZ) },
-      { x: roundToTwoDecimals(a.x), y: roundToTwoDecimals(a.y), z: roundToTwoDecimals(bottomZ + dz) },
+      { x: roundToTwoDecimals(a.x), y: roundToTwoDecimals(a.y), z: roundToTwoDecimals(bottomZ + physicalLength) },
     ];
   }
 
@@ -126,42 +122,15 @@ export function normalizeThermalBridgeLineCoordinatesForMode(
   ];
 }
 
-export function createThermalBridgeLineCoordinates(
-  start: { x: number; y: number },
-  end: { x: number; y: number },
-  physicalZ: number,
-  mode: TbLineMode,
-): Array<{ x: number; y: number; z: number }> {
-  const z = roundToTwoDecimals(physicalZ);
-  if (mode === 'vertical') {
-    return [
-      { x: roundToTwoDecimals(start.x), y: roundToTwoDecimals(start.y), z },
-      { x: roundToTwoDecimals(start.x), y: roundToTwoDecimals(start.y), z: roundToTwoDecimals(z + DEFAULT_THERMAL_BRIDGE_VERTICAL_RISE_M) },
-    ];
-  }
-  if (mode === 'slope') {
-    return [
-      { x: roundToTwoDecimals(start.x), y: roundToTwoDecimals(start.y), z },
-      { x: roundToTwoDecimals(end.x), y: roundToTwoDecimals(end.y), z: roundToTwoDecimals(z + DEFAULT_THERMAL_BRIDGE_VERTICAL_RISE_M) },
-    ];
-  }
-  return normalizeThermalBridgeLineCoordinatesForMode(
-    [
-      { x: start.x, y: start.y, z },
-      { x: end.x, y: end.y, z },
-    ],
-    mode,
-  )!;
-}
-
 /**
  * When the user edits scalar `length` only, adjust endpoint coordinates so the run length matches.
  * - Vertical-in-plan: stretch/shrink along z (preserve z direction).
- * - Plan/slope runs: move second point along the existing 3D ray from the first.
+ * - Plan/slope runs: move second point along the existing 3D ray from the first; one with no length yet runs level, along x.
  */
 export function applyThermalBridgeLinearLengthToCoordinates(
   tb: Pick<ThermalBridgeLinear, 'coordinates'> & Partial<Pick<ThermalBridgeLinear, 'extra_json'>>,
   lengthM: number,
+  mode: TbLineMode = resolveThermalBridgeLineMode(tb as Pick<ThermalBridgeLinear, 'coordinates' | 'extra_json'>),
 ): Array<{ x: number; y: number; z: number }> | undefined {
   const coords = tb.coordinates;
   if (!coords || coords.length !== 2) return undefined;
@@ -179,6 +148,9 @@ export function applyThermalBridgeLinearLengthToCoordinates(
   if (planLen < THERMAL_BRIDGE_PLAN_LEN_EPS_M) {
     const z0 = finiteNum(az) ? az : 0;
     const z1Raw = finiteNum(bz) ? bz : z0;
+    if (mode !== 'vertical' && z1Raw === z0) {
+      return [{ x: ax, y: ay, z: z0 }, { x: roundToTwoDecimals(ax + L), y: ay, z: z0 }];
+    }
     const sign = z1Raw >= z0 ? 1 : -1;
     const z1 = z0 + sign * L;
     return [
@@ -186,7 +158,6 @@ export function applyThermalBridgeLinearLengthToCoordinates(
       { x: ax, y: ay, z: roundToTwoDecimals(z1) },
     ];
   }
-  const mode = resolveThermalBridgeLineMode(tb as Pick<ThermalBridgeLinear, 'coordinates' | 'extra_json'>);
   if (mode === 'plan') {
     const ux = (bx - ax) / planLen;
     const uy = (by - ay) / planLen;

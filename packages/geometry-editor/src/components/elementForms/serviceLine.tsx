@@ -43,15 +43,17 @@ import { useCallback, useEffect, useMemo, useRef, type MutableRefObject, type Re
 import { roundToTwoDecimals } from '../../geometry/constants';
 import type { ThermalBridgeLinear, Element } from '../../geometry/types';
 import {
-  resolveThermalBridgeLineMode,
   syncThermalBridgeLinearLengthFromCoordinates,
 } from '../../lib/thermalBridgeLinearGeometry';
 import {
   applyServiceLinePlanLengthToCoordinates,
   getServiceLineLengthFromCoordinates,
   getServiceLinePlanLengthFromCoordinates,
-  inferServiceLineModeFromCoordinates,
   isServiceLineElementType,
+  resolveServiceLineMode,
+  serviceLineHasEndHeight,
+  serviceLineLacksEndHeight,
+  setServiceLineEndHeight,
 } from '../../lib/serviceLineDrawModes';
 import { FieldValidationIndicator } from '../ValidationIndicator';
 import { StandardInput } from '../StandardInput';
@@ -65,6 +67,7 @@ export interface ServiceLineFormGroup {
   tbZ1Input: NumericDraftInputBinding;
   mode: 'plan' | 'vertical' | 'slope';
   actualLength: number;
+  hasEndHeight: boolean;
 }
 
 export function useServiceLineFormState(args: {
@@ -95,27 +98,7 @@ export function useServiceLineFormState(args: {
       if (!el || !isServiceLineElementType(el.type)) return;
       const c = el.coordinates;
       if (!Array.isArray(c) || c.length !== 2) return;
-      const [a, b] = c;
-      const mode =
-        el.type === 'ThermalBridgeLinear'
-          ? resolveThermalBridgeLineMode(el as ThermalBridgeLinear)
-          : inferServiceLineModeFromCoordinates(c);
-      const prevZ = endpointIndex === 0 ? a.z : b.z;
-      const z =
-        typeof value === 'number' && Number.isFinite(value)
-          ? roundToTwoDecimals(value)
-          : typeof prevZ === 'number' && Number.isFinite(prevZ)
-            ? roundToTwoDecimals(prevZ)
-            : 0;
-      const nextCoords =
-        mode === 'plan'
-          ? [
-              { ...a, z },
-              { ...b, z },
-            ]
-          : endpointIndex === 0
-            ? [{ ...a, z }, { ...b }]
-            : [{ ...a }, { ...b, z }];
+      const nextCoords = setServiceLineEndHeight(el, endpointIndex, typeof value === 'number' && Number.isFinite(value) ? value : c[endpointIndex]!.z);
       const len =
         el.type === 'ThermalBridgeLinear'
           ? syncThermalBridgeLinearLengthFromCoordinates({ ...el, coordinates: nextCoords } as ThermalBridgeLinear)
@@ -140,7 +123,7 @@ export function useServiceLineFormState(args: {
           Number.isFinite(value) &&
           value > 0
         ) {
-          const mode = inferServiceLineModeFromCoordinates(el.coordinates);
+          const mode = resolveServiceLineMode(el);
           // A pipe that joins the heat source and the cylinder keeps its ends there: the stated length
           // is the pipe's, the line is the drawn run between the two (the converter reads the length). Sending the
           // coordinates unchanged stops the store rescaling the line to the length.
@@ -166,8 +149,9 @@ export function useServiceLineFormState(args: {
   );
 
   const lengthInput = useDecimalInput('', commitServiceLineLength, { commitOnChange: true });
-  const tbZ0Input = useDecimalInput(0, commitServiceLineEndpointZ(0), { commitOnChange: true });
-  const tbZ1Input = useDecimalInput(0, commitServiceLineEndpointZ(1), { commitOnChange: true });
+  // On blur: a height typed through the other end's ("2" on the way to "2.5") would lose the line's length.
+  const tbZ0Input = useDecimalInput(0, commitServiceLineEndpointZ(0));
+  const tbZ1Input = useDecimalInput(0, commitServiceLineEndpointZ(1));
 
   const joinsPlantRef = useRef(joinsPlant);
   useEffect(() => { joinsPlantRef.current = joinsPlant; });
@@ -185,8 +169,7 @@ export function useServiceLineFormState(args: {
     if (!selection || (selection.type !== 'element' && selection.type !== 'global')) return 'plan';
     const el = getElementById(selection.id);
     if (!el || !isServiceLineElementType(el.type)) return 'plan';
-    if (el.type === 'ThermalBridgeLinear') return resolveThermalBridgeLineMode(el as ThermalBridgeLinear);
-    return inferServiceLineModeFromCoordinates(el.coordinates);
+    return resolveServiceLineMode(el);
   }, [selection, getElementById, selectedElementV]);
 
   const actualLength = useMemo(() => {
@@ -203,36 +186,42 @@ export function useServiceLineFormState(args: {
     const el = getElementById(selection.id);
     if (!el || !isServiceLineElementType(el.type)) return;
     if (el.type === 'WaterPipework' || el.type === 'MechanicalVentilationDuctwork') {
-      const lineMode = inferServiceLineModeFromCoordinates(el.coordinates);
+      const lineMode = resolveServiceLineMode(el);
       lengthInputSetValueRef.current(
         lineMode === 'slope'
           ? getServiceLinePlanLengthFromCoordinates(el.coordinates)
           : joinsPlantRef.current(el) && 'length' in el && typeof el.length === 'number' && el.length > 0
             ? el.length
-            : getServiceLineLengthFromCoordinates(el.coordinates),
+            : getServiceLineLengthFromCoordinates(el.coordinates) || '',
       );
     } else {
-      lengthInputSetValueRef.current('length' in el ? el.length ?? '' : '');
+      lengthInputSetValueRef.current(('length' in el && el.length) || '');
     }
     const coords = el.coordinates;
     if (Array.isArray(coords) && coords.length === 2) {
       tbZ0InputSetValueRef.current(typeof coords[0]?.z === 'number' ? roundToTwoDecimals(coords[0].z) : 0);
-      tbZ1InputSetValueRef.current(typeof coords[1]?.z === 'number' ? roundToTwoDecimals(coords[1].z) : 0);
+      tbZ1InputSetValueRef.current(serviceLineLacksEndHeight(el) ? '' : typeof coords[1]?.z === 'number' ? roundToTwoDecimals(coords[1].z) : 0);
     }
   }, [selection?.type, selection?.id, selectedElementV, getElementById]);
 
-  return { lengthInput, tbZ0Input, tbZ1Input, mode, actualLength };
+  const hasEndHeight = useMemo(() => {
+    void selectedElementV;
+    const el = selection && getElementById(selection.id);
+    return !!el && isServiceLineElementType(el.type) && serviceLineHasEndHeight(el);
+  }, [selection, getElementById, selectedElementV]);
+
+  return { lengthInput, tbZ0Input, tbZ1Input, mode, actualLength, hasEndHeight };
 }
 
 /** Shared hydrate lines for the trio's length + Z0/Z1 fields (the block the
  * legacy component repeated verbatim across TBL/MVD/WP's element- and
  * global-selection hydrate branches), called from each module's hydrate. */
 export function hydrateServiceLineFromElement(group: ServiceLineFormGroup, element: Element): void {
-  group.lengthInput.setValue('length' in element ? element.length ?? '' : '');
+  group.lengthInput.setValue(('length' in element && element.length) || '');
   const cz = element.coordinates;
   if (Array.isArray(cz) && cz.length === 2) {
     group.tbZ0Input.setValue(typeof cz[0]?.z === 'number' ? roundToTwoDecimals(cz[0].z) : 0);
-    group.tbZ1Input.setValue(typeof cz[1]?.z === 'number' ? roundToTwoDecimals(cz[1].z) : 0);
+    group.tbZ1Input.setValue(serviceLineLacksEndHeight(element) ? '' : typeof cz[1]?.z === 'number' ? roundToTwoDecimals(cz[1].z) : 0);
   } else {
     group.tbZ0Input.setValue(0);
     group.tbZ1Input.setValue(0);
@@ -250,28 +239,21 @@ export function resetServiceLine(group: ServiceLineFormGroup): void {
 
 export interface ServiceLineCoreFieldsOptions {
   lengthLabel: (mode: 'plan' | 'vertical' | 'slope') => string;
-  lengthReadOnlyWhenVertical: boolean;
   zRefKeys: [string, string];
   showActualLengthWhenSlope: boolean;
 }
 
 /** The panel JSX duplicated across TBL/MVD/WP's attribute panels: length
- * field + Z0 + conditional Z1 (+ optional slope actual-length block). TBL
- * passes lengthReadOnlyWhenVertical: false (its length field is always
- * editable); MVD/WP pass true (their length field is read-only, with
- * onChange/onBlur undefined, while mode === 'vertical' — coordinates alone
- * drive length then). Called from each module's renderPanel; the legacy
- * MVD/WP copies differed only in prop order, so this single form is the
- * canonical one. */
+ * field + Z0 + conditional Z1 (+ optional slope actual-length block).
+ * Called from each module's renderPanel. */
 export function renderServiceLineCoreFields(
   group: ServiceLineFormGroup,
   ctx: ElementFormRenderCtx,
   opts: ServiceLineCoreFieldsOptions,
 ): ReactNode {
-  const { lengthInput, tbZ0Input, tbZ1Input, mode, actualLength } = group;
+  const { lengthInput, tbZ0Input, tbZ1Input, mode, actualLength, hasEndHeight } = group;
   const { elementType, fieldUnit, fieldId, renderFieldLabel, registerBaseFieldRefs, getFieldValidationIssue } = ctx;
   const [z0Key, z1Key] = opts.zRefKeys;
-  const lengthReadOnly = opts.lengthReadOnlyWhenVertical && mode === 'vertical';
 
   return (
     <>
@@ -282,16 +264,13 @@ export function renderServiceLineCoreFields(
           id={fieldId('length')}
           {...numericInputProps(lengthInput)}
           unit={fieldUnit('length')}
-          onChange={lengthReadOnly ? undefined : lengthInput.handleInputChange}
-          onBlur={lengthReadOnly ? undefined : lengthInput.handleBlur}
-          readOnly={lengthReadOnly}
           variant="ghost"
           size="md"
           className="flex-1"
         />
         <FieldValidationIndicator hasIssue={!!getFieldValidationIssue('length', lengthInput.value)} issue={getFieldValidationIssue('length', lengthInput.value) || undefined} />
       </div>
-      {renderFieldLabel(fieldId(z0Key), mode === 'plan' ? 'Height:' : 'Height at line start:', elementType, z0Key)}
+      {renderFieldLabel(fieldId(z0Key), hasEndHeight ? 'Height at line start:' : 'Height:', elementType, z0Key)}
       <div className="element-input" ref={registerBaseFieldRefs(z0Key)}>
         <StandardInput
           id={fieldId(z0Key)}
@@ -302,7 +281,7 @@ export function renderServiceLineCoreFields(
           className="flex-1"
         />
       </div>
-      {mode !== 'plan' && (
+      {hasEndHeight && (
         <>
           {renderFieldLabel(fieldId(z1Key), 'Height at line end:', elementType, z1Key)}
           <div className="element-input" ref={registerBaseFieldRefs(z1Key)}>

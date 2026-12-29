@@ -165,7 +165,7 @@ export const createMetadataSlice = (
     // Build-ups saved before they stored their materials' properties take them now (a load with
     // the library already here fills them itself, in its open notice).
     const fill = fillLayerMaterialProperties(Object.values(get().elementsById), lib.materialsById);
-    if (fill.lines.length > 0) set({ elementsById: { ...get().elementsById, ...fill.changed } });
+    if (Object.keys(fill.changed).length > 0) set({ elementsById: { ...get().elementsById, ...fill.changed } });
     // With their materials' values, layers give their U-value and heat capacity: stored copies follow (as on open).
     const derived = refitDerivedFabricValues(
       Object.values(get().elementsById),

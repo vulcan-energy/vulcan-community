@@ -118,22 +118,24 @@ describe('the floor zone lies only under a storey or a room in the roof', () => 
   it('keeps each building part\'s ceiling height under a storey drawn over it, where the rest of the storey stands at another', () => {
     // A 6 m x 4 m house beside a longer extension on the same storey, each on its own floor (two building parts, as
     // `hemie_parts.rs` splits them): the house walls at its 2.28 m ceiling height, the extension's at its own 2.3 m,
-    // which most of the storey's length stands at. One house wall stands at 2.6 m, a height the assessor gave it.
+    // which most of the storey's length stands at. One house wall stands at 2.6 m, a height the assessor gave it: the
+    // storey above, on the other house walls, does not stand on it.
     const small: P[] = [[0, 0], [6, 0], [6, 4], [0, 4]];
-    const houseWalls = [wall(0, [0, 0], [6, 0], 2.28, 'h-s'), wall(0, [6, 4], [0, 4], 2.28, 'h-n'), wall(0, [0, 4], [0, 0], 2.6, 'h-w')];
-    const extensionWalls = [wall(0, [6, 0], [16, 0], 2.3, 'e-s'), wall(0, [16, 0], [16, 4], 2.3, 'e-e'), wall(0, [16, 4], [6, 4], 2.3, 'e-n')];
+    const at = (base: number) => (w: Element) => ({ ...w, base_height: base }) as Element;
+    const houseWalls = [wall(0, [0, 0], [6, 0], 2.28, 'h-s'), wall(0, [6, 4], [0, 4], 2.28, 'h-n'), wall(0, [0, 4], [0, 0], 2.6, 'h-w')].map(at(0));
+    const extensionWalls = [wall(0, [6, 0], [16, 0], 2.3, 'e-s'), wall(0, [16, 0], [16, 4], 2.3, 'e-e'), wall(0, [16, 4], [6, 4], 2.3, 'e-n')].map(at(0));
     const parts = [polygon('BuildingElementGround', 0, small), polygon('BuildingElementGround', 0, [[6, 0], [16, 0], [16, 4], [6, 4]])];
     const storey = [...houseWalls, ...extensionWalls, ...parts];
-    const upper = [...ring(1, small, 2.4), polygon('BuildingElementAdjacentConditionedSpace', 1, small)];
+    const upper = [...ring(1, small, 2.4).map(at(2.28)), polygon('BuildingElementAdjacentConditionedSpace', 1, small)];
     const floors = floorsTo(1);
     expect(storeyCeilingHeight(0, floors, storey)).toBe(2.3);
-    // The house walls the storey above comes over take the floor zone on the house's ceiling height; the one at another
-    // height keeps it, and the extension's walls, which no storey is over, keep theirs.
+    // The house walls the storey above comes over take the floor zone on their own height; the one it does not stand on
+    // keeps its height, and the extension's walls, which no storey is over, keep theirs.
     const raised = floorZoneFollowPatches(storey, [...storey, ...upper], floors).patches;
     expect(raised.map(({ elementId, patch }) => [elementId, patch.height])).toEqual([['h-s', 2.53], ['h-n', 2.53]]);
-    // On one floor the storey is one part: walls at another height than its ceiling height are a split level, and keep it.
+    // So too with one floor under all of the storey.
     const onePart = [...houseWalls, ...extensionWalls, polygon('BuildingElementGround', 0, [[0, 0], [16, 0], [16, 4], [0, 4]])];
-    expect(floorZoneFollowPatches(onePart, [...onePart, ...upper], floors).patches).toEqual([]);
+    expect(floorZoneFollowPatches(onePart, [...onePart, ...upper], floors).patches.map(({ elementId, patch }) => [elementId, patch.height])).toEqual([['h-s', 2.53], ['h-n', 2.53]]);
   });
 
   it('raises every wall under a room in the roof drawn by hand, with no loft pieces, though its knee walls stand in from them', () => {
@@ -152,6 +154,9 @@ describe('the floor zone lies only under a storey or a room in the roof', () => 
     ];
     const elements = [...ring(0, house, 2.65), polygon('BuildingElementGround', 0, house), ...room];
     expect(ring(0, house, 0).map((w) => wallUnderFloorAbove(w, elements))).toEqual([true, true, true, true]);
+    // A building beside the house, on the same storey, is not under the house's room.
+    const beside = ring(0, [[20, 0], [24, 0], [24, 3], [20, 3]], 2.4);
+    expect(beside.map((w) => wallUnderFloorAbove(w, [...elements, ...beside]))).toEqual([false, false, false, false]);
     expect(storeyCeilingHeight(0, floorsTo(1), elements)).toBe(2.4);
     expect(storeyWallHeight(wall(0, [0, 0], [8, 0], 0, 'front-new'), floorsTo(1), elements)).toBe(2.65);
   });

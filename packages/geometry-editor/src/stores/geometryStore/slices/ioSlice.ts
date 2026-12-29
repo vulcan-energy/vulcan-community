@@ -22,6 +22,7 @@ import {
   partGroundWallTopsOnOpen,
   voidFloorZoneOnOpen,
   partFloorZoneOnOpen,
+  splitWallTopsOnOpen,
   placeDoorsOnTheirWalls,
   placeWallsWithoutBase,
   storeyWallFoot,
@@ -84,14 +85,14 @@ import { facingHost, getParentByName, getParentOrientation360, hostFacing, isFan
 import { polygonAreaCentroid } from '../../../lib/roofPartSpace';
 import { CONTEXT_SHADING_JOIN_PARTS_METADATA_KEY, estimatedTreesLeftOutOnOpen, estimatedTreesOnOpen, rederiveContextShadingFromDrawing } from '../../../lib/contextShadingGeometry';
 import { dormerCentresOnOpen, dormerSidesOnOpen } from '../../../lib/dormerGeometry';
-import { bayFloorConstructionOnOpen, getHemieBundle, openConservatoryWallsOnOpen, wallBridgeLinesOnOpen, partHostLinesOnOpen, redrawBayFloorsOnOpen, typedPartMembersOnOpen, windowsOnOpen } from '../../../lib/hemieBundles';
+import { bayFloorConstructionOnOpen, getHemieBundle, openConservatoryWallsOnOpen, wallBridgeLinesOnOpen, partHostLinesOnOpen, redrawBayFloorsOnOpen, typedPartMembersOnOpen, wallsOverPartsOnOpen, windowsOnOpen } from '../../../lib/hemieBundles';
 import { doorsSetToNoOnOpen, openingsOnHostWallOnOpen, trickleVentFlagsOnOpen } from '../../../lib/openingsOnHostWallOnOpen';
 import { roofFieldsOnOpen } from '../../../lib/slopeInsulation';
 import { staleUfhProductsOnOpen } from '../../../lib/ufhProductsOnOpen';
 import { sectionWidthsOnOpen } from '../../../lib/sectionWidthsOnOpen';
 import { securityRisksOnOpen } from '../../../lib/securityRisksOnOpen';
 import { windowsLeftOffRoofOnOpen } from '../../../lib/openingMove';
-import { conservatoryRoofGlazingOnOpen, eavesWalls, fittedRoofAnchors, redrawFittedRoofsOnOpen, type RedrawCause, leftUnhosted, monoWingsOnOpen, roomArmsOnOpen, oneSlopeRoomLines, oneSlopeRoomsOnOpen, roomSlopesOnOpen, parametersOnlyRoofAnchors, partRoofRunOnsOnOpen, partRoofsOnOpen, outlineAsFitted, roofParameters, roofPartsFromParametersOnOpen, roofRingsOnOpen, roofWallWindowsOnOpen, type OpenRefits, type RoomCheck, staleRoofRolesOnOpen, storeyPartRoofsOnOpen, strandedRoofsOnOpen } from '../../../lib/roofPart';
+import { conservatoryRoofEavesOnOpen, conservatoryRoofGlazingOnOpen, eavesWalls, fittedRoofAnchors, redrawFittedRoofsOnOpen, type RedrawCause, leftUnhosted, monoWingsOnOpen, roomArmsOnOpen, oneSlopeRoomLines, oneSlopeRoomsOnOpen, roomSlopesOnOpen, parametersOnlyRoofAnchors, partRoofRunOnsOnOpen, partRoofsOnOpen, outlineAsFitted, roofParameters, roofPartsFromParametersOnOpen, roofRingsOnOpen, roofWallWindowsOnOpen, type OpenRefits, type RoomCheck, staleRoofRolesOnOpen, storeyPartRoofsOnOpen, strandedRoofsOnOpen } from '../../../lib/roofPart';
 import {
   acceptsSuspendedShieldLocation,
   fillSuspendedFloorDefaults,
@@ -105,6 +106,7 @@ import { heatSourceKeysOnOpen } from '../../../lib/systemRowKeys';
 import { openNoticeLeftOut, openNoticeLine, ventilationHeightLeftOut, type CountedLines } from '../../../lib/openNoticeLine';
 import { plainLabel, resolveFieldLabelContent } from '../../../lib/schemaDescriptionOverrides';
 import { fillLayerMaterialProperties } from '../../../lib/assemblyUserLibrary';
+import { materialLinksOutOnOpen } from '../../../lib/materialSwap';
 import { refitDerivedFabricValues } from '../../../lib/assemblyFabric';
 import { groundUWholeBasement } from '../../../lib/groundFloor';
 import type { GeometryState } from '../../geometryStore';
@@ -3339,6 +3341,9 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
         elementIds: [...get().elementIds, ...conservatoryWalls.added.map((wall) => wall.id)],
       });
     }
+    // And an estimated conservatory's roof states the top of its walls as its eaves, before a check reads it as off its walls.
+    const conservatoryEaves = runOpenFix('conservatoryRoofEavesOnOpen', metadata.vulcanWriter, () => conservatoryRoofEavesOnOpen(get().elementIds.map((id) => get().elementsById[id]!)), { lines: [], changed: {} });
+    if (conservatoryEaves.lines.length > 0) set({ elementsById: { ...get().elementsById, ...conservatoryEaves.changed } });
     // And a thermal bridge line stops at the opening of a bay or conservatory.
     const bridgeLines = runOpenFix('wallBridgeLinesOnOpen', metadata.vulcanWriter, () => wallBridgeLinesOnOpen(get().elementIds.map((id) => get().elementsById[id]!), () => crypto.randomUUID()), { lines: [], changed: {}, added: [], addedTo: {} });
     if (bridgeLines.lines.length > 0) {
@@ -3647,13 +3652,17 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
     if (elementsUpgraded) {
       set({ elementsById: { ...get().elementsById, ...Object.fromEntries(upgradedElements.map(el => [el.id, el])) } });
     }
+    // An own material is what it states itself, not what the library material that it started from is.
+    const held = { elementsById: get().elementsById, fabricPreset: get().fabricPreset };
+    const unlinked = runOpenFix('materialLinksOutOnOpen', metadata.vulcanWriter, () => materialLinksOutOnOpen(held), held);
+    if (unlinked !== held) set(unlinked);
     // Build-ups saved before they stored their materials' properties take them from the library;
     // a library that loads later fills them then (setBundledAssemblyLibrary).
     const library = get().bundledAssemblyLibrary;
     const layerFill = library
       ? runOpenFix('fillLayerMaterialProperties', metadata.vulcanWriter, () => fillLayerMaterialProperties(get().elementIds.map(id => get().elementsById[id]), library.materialsById), { changed: {}, lines: [] })
       : { changed: {}, lines: [] };
-    if (layerFill.lines.length > 0) set({ elementsById: { ...get().elementsById, ...layerFill.changed } });
+    if (Object.keys(layerFill.changed).length > 0) set({ elementsById: { ...get().elementsById, ...layerFill.changed } });
     // What the layers give an element (U and R, a floor's R_f, R_g and void height, heat capacity) is theirs.
     const derivedFabric = runOpenFix('refitDerivedFabricValues', metadata.vulcanWriter, () => refitDerivedFabricValues(
       get().elementIds.map(id => get().elementsById[id]),
@@ -3869,7 +3878,7 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
       ? runOpenFix('ceilingUnderRoofOnOpen', metadata.vulcanWriter, () => ceilingUnderRoofOnOpen(get().elementIds.map((id) => get().elementsById[id])), [])
       : [];
     const typedCeilings = typedCeilingsOnOpen(metadata.typedHeightIsCeiling, metadata.vulcanWriter);
-    // Walls under a storey drawn over them, whose walls close no outline round a void, take the floor zone an earlier
+    // Walls under a storey drawn over them, set in or whose walls close no outline round a void, take the floor zone an earlier
     // editor left off. It reads the floor zone, which comes with the WASM: a model opened before it is fixed when it does.
     // The elements a floor zone open fix changed. A height, area or base it changed drops its host estimate entry
     // (`estimate:*`, the only kind those fields hold), as an edit of the field does; the other entries stay.
@@ -3888,11 +3897,11 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
     };
     const voidZoneNow = (): string[] => {
       const voidZone = runOpenFix('voidFloorZoneOnOpen', metadata.vulcanWriter,
-        () => voidFloorZoneOnOpen(get().floors, get().floorsForZones(), get().elementIds.map((id) => get().elementsById[id]!)), { elements: [], walls: [], bases: [] });
+        () => voidFloorZoneOnOpen(get().floors, get().floorsForZones(), get().elementIds.map((id) => get().elementsById[id]!), metadata.vulcanWriter), { elements: [], walls: [], bases: [] });
       setZoneFix(voidZone.elements);
       return [
         ...voidZone.walls.map(({ what, from, to }) => openNoticeLine({ what: `${what} height`, before: `${from} m`, after: `${to} m`, why: 'an earlier version left out the floor zone under the storey above' })),
-        ...voidZone.bases.map(({ what, from, to }) => openNoticeLine({ what: `${what} base`, before: `${from} m`, after: `${to} m`, why: 'the walls under it now have the floor zone' })),
+        ...voidZone.bases.map(({ what, from, to }) => openNoticeLine({ what, before: `${from} m`, after: `${to} m`, why: 'the walls under it now have the floor zone' })),
       ];
     };
     // A wall a storey or a room in the roof is over in part, at the height an earlier editor gave it whole, takes the
@@ -3908,13 +3917,21 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
         () => partFloorZoneOnOpen(get().floorsForZones(), get().elementIds.map((id) => get().elementsById[id]!)), none)
         : none;
       setZoneFix(partZone.elements);
+      // A wall split for a bay or conservatory, each piece and the wall over the part.
+      const noSplit = { elements: [], walls: [], bases: [], bundles: [] };
+      const split = metadata.vulcanWriter > 0 ? runOpenFix('splitWallTopsOnOpen', metadata.vulcanWriter, () => splitWallTopsOnOpen(get().floorsForZones(), get().elementIds.map((id) => get().elementsById[id]!)), noSplit) : noSplit;
+      setZoneFix(split.elements);
+      const added = runOpenFix('wallsOverPartsOnOpen', metadata.vulcanWriter, () => wallsOverPartsOnOpen(get(), split.bundles, PART_ZONE_WHY), []);
       // The part of the wall whose height changed: the part under the floor above, or the rest.
       const raised = (from: number, to: number) => Math.abs(from - to) <= ZONE_OVERRIDE_EPSILON;
       return {
-        lines: partZone.walls.map(({ what, from, to, under }) => openNoticeLine(raised(from, to)
+        lines: [...partZone.walls.map(({ what, from, to, under }) => openNoticeLine(raised(from, to)
           ? { what: `${what} height under the floor above`, before: `${from} m`, after: `${under} m`, why: PART_ZONE_WHY }
           : { what: `${what} height where no floor is above`, before: `${from} m`, after: `${to} m`, why: PART_ZONE_WHY })),
-        tops: new Map(partZone.walls.map(({ id, top }) => [id, top])),
+        ...split.walls.map(({ what, from, to }) => openNoticeLine({ what: `${what} height`, before: `${from} m`, after: `${to} m`, why: PART_ZONE_WHY })),
+        ...split.bases.map(({ what, from, to }) => openNoticeLine({ what: `${what} base height`, before: `${from} m`, after: `${to} m`, why: 'the wall under it now has the floor zone' })),
+        ...added],
+        tops: new Map([...partZone.walls, ...split.walls].map(({ id, top }) => [id, top])),
       };
     };
     const voidZoneLines = hasFabricPresetRules() ? voidZoneNow() : [];
@@ -4000,6 +4017,8 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
     const openedCsv = risksGone ? get().generateCSV({ allowUnresolvedMigration: true }) : correctedCsv;
     // Where no result changes, the file loses such a value at the assessor's next save: that alone leaves the model as saved.
     const cleanBaseline = correctedCsv === loadedCsvBaseline && !securityRisks.lines.length ? openedCsv : loadedCsvBaseline;
+    // Open moved these before the baseline, so the baseline holds them: the file does not, until a save.
+    const beforeBaseline = Object.keys(typedMembers.changed).length + Object.keys(roofWalls.changed).length + partHostLines.lines.length + conservatoryWalls.lines.length + conservatoryEaves.lines.length + bridgeLines.lines.length + dormerCentres.lines.length + dormerSides.lines.length + roofWallWindows.lines.length;
     const upgraded = openedCsv !== cleanBaseline
       // Saving writes the ventilation zone height worked out again before the baseline (openFixesRan's `unsaved`).
       || ventHeightLines.length > 0
@@ -4017,14 +4036,12 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
       || metadata.removedRows.length > 0
       // Saving writes the names open gave.
       || metadata.namedRows.length > 0
-      // Saving writes the wall lines, dormer centres, dormer sides and windows open moved before the baseline (the roof draws read them).
-      || partHostLines.lines.length + conservatoryWalls.lines.length + bridgeLines.lines.length + dormerCentres.lines.length + dormerSides.lines.length + roofWallWindows.lines.length > 0
-      // Saving writes the constructions that open gave the roofs' walls, and the mark of those with their own.
-      || Object.keys(roofWalls.changed).length > 0
+      // Saving writes what open changed before the baseline (the roof draws read it).
+      || beforeBaseline > 0
       // Saving writes the version that stops the lines of the windows' security risk.
       || securityRisks.lines.length > 0;
     const fixesWait = lateOpenFixes || templateValues.awaitsPresetRules || !modelRulesReady();
-    const openedBaseline = openFixesRan(cleanBaseline, fixesWait, () => securityRisks.lines.length + ventHeightLines.length + terrainToCheck.length + bandRows.toCheck.elements + bandRows.method.length + bandRows.results > 0)!;
+    const openedBaseline = openFixesRan(cleanBaseline, fixesWait, () => beforeBaseline + securityRisks.lines.length + ventHeightLines.length + terrainToCheck.length + bandRows.toCheck.elements + bandRows.method.length + bandRows.results > 0)!;
     // A replace keeps the saved baseline and history: its caller sets them (replaceDocumentFromCsv).
     if (!replace) {
       // Load is a history boundary: the loaded document is the only entry.
@@ -4064,12 +4081,12 @@ export const createIoSlice = (options: IoSliceOptions): GeometryStoreSlice => {
       ]));
     const shadingChanges = rederivedShadingChanges(loadedElements, upgradedElements);
     // The lines of the `values` kind: cells the load saves differently. A roof wall's shape put in order is one.
-    const valueLines = updated.length + ventHeightLines.length + parametersDrawn.updated.length + roofRefits.updated.length + roofWallShapes.lines.length + refittedEdges.lines.length + Object.keys(faceHeights.changed).length + staleUfhProducts.lines.length + sectionWidths.lines.length + securityRisks.lines.length + estimatedTrees.lines.length + treesLeftOut.lines.length + roofFields.length + roofWalls.lines.length;
+    const valueLines = updated.length + ventHeightLines.length + parametersDrawn.updated.length + roofRefits.updated.length + roofWallShapes.lines.length + refittedEdges.lines.length + Object.keys(faceHeights.changed).length + staleUfhProducts.lines.length + sectionWidths.lines.length + securityRisks.lines.length + estimatedTrees.lines.length + treesLeftOut.lines.length + roofFields.length + roofWalls.lines.length + conservatoryEaves.lines.length;
     // A named element may then take its automatic name: the line gives the name it ends with.
     const namedRows = metadata.namedRows.map((row) => namedRowLine(row, renamed.get(zoneRowKey(row.zone || undefined, row.name)) ?? row.name));
     const opened = {
       warnings: [...parseWarnings, ...lost],
-      notices: openedNotice([...updated, ...ventHeightLines, ...parametersDrawn.updated, ...roofRefits.updated, ...(roofLocations?.lines ?? []), ...bayFloors, ...equivalentAreas, ...partWindows, ...doorsSetToNo, ...hostedStoreys.lines, ...trickleVents, ...estimatedTrees.lines, ...treesLeftOut.lines, ...roofFields, ...staleUfhProducts.lines, ...sectionWidths.lines, ...securityRisks.lines, ...typedMembers.lines, ...roofWalls.lines, ...partHostLines.lines, ...conservatoryWalls.lines, ...bridgeLines.lines, ...dormerCentres.lines, ...dormerSides.lines, ...roofWallWindows.lines, ...faceHeights.lines, ...openingsOnWalls, ...windowsOffRoof.lines, ...bayFloorCopies, ...addedEmitters.lines, ...flatRoofFlags.lines, ...roofWallShapes.lines, ...refittedEdges.lines, ...templateValues.lines, ...presetRename, ...roofGlazing, ...layerFill.lines, ...derivedFabric.lines, ...groundFloors.lines, ...groundPerimeters.lines, ...storeyBaseValues, ...loweredRoomRoofLines, ...liftedRoofLines, ...strandedRoofLines, ...roofRings.lines, ...typedCeilings, ...voidZoneLines, ...partZoneLines, ...metadata.removedRows, ...namedRows], shadingChanges, storeyBases.corrections, { method: [...ceilingUnderRoof, ...bandRows.method], drawn: [...parametersDrawn.drawn, ...roofRefits.drawn], fromOtherPlots: projectShading.lines, toCheck: [...openAreaChecks, ...templateValues.toCheck, ...terrainToCheck, ...roofWallWindows.toCheck, ...roofWalls.toCheck], stated: bandRows.stated, roofsToCheck: bandRows.toCheck, applied: replace !== undefined }, writtenIn(templateValues.writeIns, suburbanTerrain))
+      notices: openedNotice([...updated, ...ventHeightLines, ...parametersDrawn.updated, ...roofRefits.updated, ...(roofLocations?.lines ?? []), ...bayFloors, ...equivalentAreas, ...partWindows, ...doorsSetToNo, ...hostedStoreys.lines, ...trickleVents, ...estimatedTrees.lines, ...treesLeftOut.lines, ...roofFields, ...staleUfhProducts.lines, ...sectionWidths.lines, ...securityRisks.lines, ...typedMembers.lines, ...roofWalls.lines, ...partHostLines.lines, ...conservatoryWalls.lines, ...conservatoryEaves.lines, ...bridgeLines.lines, ...dormerCentres.lines, ...dormerSides.lines, ...roofWallWindows.lines, ...faceHeights.lines, ...openingsOnWalls, ...windowsOffRoof.lines, ...bayFloorCopies, ...addedEmitters.lines, ...flatRoofFlags.lines, ...roofWallShapes.lines, ...refittedEdges.lines, ...templateValues.lines, ...presetRename, ...roofGlazing, ...layerFill.lines, ...derivedFabric.lines, ...groundFloors.lines, ...groundPerimeters.lines, ...storeyBaseValues, ...loweredRoomRoofLines, ...liftedRoofLines, ...strandedRoofLines, ...roofRings.lines, ...typedCeilings, ...voidZoneLines, ...partZoneLines, ...metadata.removedRows, ...namedRows], shadingChanges, storeyBases.corrections, { method: [...ceilingUnderRoof, ...bandRows.method], drawn: [...parametersDrawn.drawn, ...roofRefits.drawn], fromOtherPlots: projectShading.lines, toCheck: [...openAreaChecks, ...templateValues.toCheck, ...terrainToCheck, ...roofWallWindows.toCheck, ...roofWalls.toCheck], stated: bandRows.stated, roofsToCheck: bandRows.toCheck, applied: replace !== undefined }, writtenIn(templateValues.writeIns, suburbanTerrain))
         .concat(projectShading.notes),
       upgraded,
       noticeKinds: openNoticeKinds({

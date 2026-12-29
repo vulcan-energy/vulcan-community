@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import fabricValues from '../../../../crates/vulcan-model-transform/src/fabric_values.json';
-import type { AssemblyLayer, AssemblyLayerCavity } from './assemblyTypes';
+import type { AssemblyLayer, AssemblyLayerCavity, FloorMarks } from './assemblyTypes';
 
 export type AssemblyCavityHeatFlow = 'horizontal' | 'upwards' | 'downwards';
 export type AssemblyCavityVentilation = 'unventilated' | 'well_ventilated';
@@ -136,6 +136,10 @@ export function cavityPhysicalThicknessM(layer: AssemblyLayerCavity): number | n
   }
 }
 
+/** The choice of the floor's layer, for a place that builds a layer field by field. */
+export const floorMarksOf = ({ carriesFloor, carriesFarFloor }: FloorMarks): FloorMarks =>
+  ({ ...(carriesFloor && { carriesFloor }), ...(carriesFarFloor && { carriesFarFloor }) });
+
 export function migrateLegacyCavityLayer(layer: AssemblyLayerCavity): AssemblyLayerCavity {
   if (isExplicitCavity(layer)) {
     return layer.ventilation === undefined ? { ...layer, ventilation: 'unventilated' } : layer;
@@ -146,6 +150,7 @@ export function migrateLegacyCavityLayer(layer: AssemblyLayerCavity): AssemblyLa
     ventilation: 'unventilated' as const,
     annexFAirVoidLevelOverride: layer.annexFAirVoidLevelOverride,
     cavityType: layer.cavityType,
+    ...floorMarksOf(layer),
   };
 
   switch (layer.cavityType) {

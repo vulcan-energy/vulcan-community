@@ -444,13 +444,14 @@ fn bridge_terms(
     }
 }
 
+const NO_CONDUCTIVITY: &str = "its material has no conductivity. Choose another material.";
 const FRACTIONS_EXCEED: &str = "Total bridge fractions exceed 100% of the layer area.";
 
 impl Solid {
     /// Parallel-path resistance of the layer (lower limit).
     fn equivalent_resistance(&self) -> (f64, Vec<String>) {
         let Some(lambda) = self.material.conductivity() else {
-            return (0.0, vec!["Unknown or invalid base layer material.".into()]);
+            return (0.0, vec![NO_CONDUCTIVITY.into()]);
         };
         let d = self.thickness;
         if !positive(d) {
@@ -513,7 +514,7 @@ impl Solid {
     /// In-plane strips (clear field first, then each bridge): fractions summing to 1 and resistances.
     fn segments(&self) -> Result<(Vec<f64>, Vec<f64>), Vec<String>> {
         let Some(lambda) = self.material.conductivity() else {
-            return Err(vec!["Unknown or invalid base layer material.".into()]);
+            return Err(vec![NO_CONDUCTIVITY.into()]);
         };
         let d = self.thickness;
         if !positive(d) {
@@ -635,14 +636,14 @@ struct Sum {
 }
 
 /// ISO 6946 lower limit.
-fn lower_limit(layers: &[Layer], pitch: f64) -> Sum {
+fn lower_limit(layers: &[Layer], pitch: f64, first: usize) -> Sum {
     let ht = heat_transfer(layers, pitch);
     let mut out = Sum {
         r: 0.0,
         layer_resistances: vec![],
         errors: ht.errors,
     };
-    for layer in ht.layers {
+    for (i, layer) in ht.layers.iter().enumerate() {
         let (r, errors) = match layer {
             Layer::Solid(s) => s.equivalent_resistance(),
             Layer::Cavity(c) => {
@@ -650,51 +651,43 @@ fn lower_limit(layers: &[Layer], pitch: f64) -> Sum {
                 (r, e.into_iter().collect())
             }
         };
-        out.errors.extend(errors);
+        out.errors.extend(
+            errors
+                .into_iter()
+                .map(|e| format!("Layer {}: {e}", first + i)),
+        );
         out.layer_resistances.push(r);
         out.r += r;
     }
     out
 }
 
-/// Layers in series, bridges ignored (Annex F's R₁ and R_tot, and the clear-field audit U).
+/// Layers in series, bridges ignored (Annex F's R₁ and R_tot, and the clear-field audit U). `lower_limit` says what is
+/// wrong with a layer.
 fn series_only(layers: &[Layer], pitch: f64) -> Sum {
-    let ht = heat_transfer(layers, pitch);
-    let mut out = Sum {
-        r: 0.0,
-        layer_resistances: vec![],
-        errors: ht.errors,
-    };
-    for layer in ht.layers {
-        match layer {
-            Layer::Solid(s) => match s.material.lambda {
-                // The editor's "unknown material": no conductivity stated.
-                None => {
-                    out.errors.push("Unknown material: no conductivity.".into());
-                    out.layer_resistances.push(0.0);
-                }
-                Some(lambda) => {
-                    let r = resistance_of(s.thickness, lambda);
-                    out.layer_resistances.push(r);
-                    out.r += r;
-                }
-            },
-            Layer::Cavity(c) => {
-                let (r, e) = c.resistance(pitch);
-                out.errors.extend(e);
-                out.layer_resistances.push(r);
-                out.r += r;
-            }
-        }
+    let layer_resistances: Vec<f64> = heat_transfer(layers, pitch)
+        .layers
+        .iter()
+        .map(|layer| match layer {
+            Layer::Solid(s) => s
+                .material
+                .conductivity()
+                .map_or(0.0, |lambda| resistance_of(s.thickness, lambda)),
+            Layer::Cavity(c) => c.resistance(pitch).0,
+        })
+        .collect();
+    Sum {
+        r: layer_resistances.iter().sum(),
+        layer_resistances,
+        errors: vec![],
     }
-    out
 }
 
 const UPPER_MISALIGNED: &str =
     "repeating-bridge fractions must match all other bridged layers (ISO 6946 upper limit).";
 
 /// ISO 6946 upper limit.
-fn upper_limit(layers: &[Layer], pitch: f64) -> (f64, Vec<String>) {
+fn upper_limit(layers: &[Layer], pitch: f64, first: usize) -> (f64, Vec<String>) {
     let ht = heat_transfer(layers, pitch);
     let mut errors = ht.errors;
     let mut reference: Option<Vec<f64>> = None;
@@ -704,11 +697,11 @@ fn upper_limit(layers: &[Layer], pitch: f64) -> (f64, Vec<String>) {
             continue;
         }
         match s.segments() {
-            Err(e) => errors.extend(e.into_iter().map(|e| format!("Layer {}: {e}", i + 1))),
+            Err(e) => errors.extend(e.into_iter().map(|e| format!("Layer {}: {e}", first + i))),
             Ok((fractions, _)) => match &reference {
                 None => reference = Some(fractions),
                 Some(r) if !aligned(r, &fractions) => {
-                    errors.push(format!("Layer {}: {UPPER_MISALIGNED}", i + 1))
+                    errors.push(format!("Layer {}: {UPPER_MISALIGNED}", first + i))
                 }
                 Some(_) => {}
             },
@@ -717,7 +710,7 @@ fn upper_limit(layers: &[Layer], pitch: f64) -> (f64, Vec<String>) {
     if !errors.is_empty() {
         return (0.0, errors);
     }
-    let unknown = |i: usize| format!("Layer {}: unknown or invalid material.", i + 1);
+    let unknown = |i: usize| format!("Layer {}: {NO_CONDUCTIVITY}", first + i);
     let Some(reference) = reference else {
         let mut sum = 0.0;
         for (i, layer) in ht.layers.iter().enumerate() {
@@ -747,9 +740,9 @@ fn upper_limit(layers: &[Layer], pitch: f64) -> (f64, Vec<String>) {
                 }
             },
             Layer::Solid(s) => match s.segments() {
-                Err(e) => errors.extend(e.into_iter().map(|e| format!("Layer {}: {e}", i + 1))),
+                Err(e) => errors.extend(e.into_iter().map(|e| format!("Layer {}: {e}", first + i))),
                 Ok((fractions, _)) if !aligned(&reference, &fractions) => {
-                    errors.push(format!("Layer {}: {UPPER_MISALIGNED}", i + 1))
+                    errors.push(format!("Layer {}: {UPPER_MISALIGNED}", first + i))
                 }
                 Ok((_, resistances)) => {
                     for (c, r) in columns
@@ -806,12 +799,16 @@ struct Combined {
     errors: Vec<String>,
 }
 
-/// ISO 6946 combined method: the mean of the limits.
-fn combined(layers: &[Layer], pitch: f64) -> Combined {
-    let lower = lower_limit(layers, pitch);
-    let (upper, upper_errors) = upper_limit(layers, pitch);
-    let mut errors = lower.errors;
-    errors.extend(upper_errors);
+/// ISO 6946 combined method: the mean of the limits. `first`: the number of the first of `layers` in the build-up.
+fn combined(layers: &[Layer], pitch: f64, first: usize) -> Combined {
+    let lower = lower_limit(layers, pitch, first);
+    let (upper, upper_errors) = upper_limit(layers, pitch, first);
+    // The upper limit reads the same layers, so it only says again what is wrong with one.
+    let errors = if lower.errors.is_empty() {
+        upper_errors
+    } else {
+        lower.errors
+    };
     if !errors.is_empty() {
         return Combined {
             lower: 0.0,
@@ -948,7 +945,7 @@ impl AnnexInputs {
 /// Why a build-up's Annex F inputs cannot be used: a negative one (older editors could save one)
 /// is refused, not read as no correction. Only the inputs the correction uses are checked, so an
 /// unused one never blocks. Separate from the layer checks: a run keeps the stored values for an
-/// invalid stack (`derive_assembly_row`) but refuses these.
+/// invalid stack whose layers all have a material (`derive_assembly_row`) but refuses these.
 pub(crate) fn annex_input_errors(envelope: &Value, element: AssemblyElement<'_>) -> Vec<String> {
     let layers: Vec<Layer> = envelope
         .pointer("/assemblySnapshot/layers")
@@ -1234,16 +1231,18 @@ pub fn assembly_fabric(
             }
         }
     }
+    // A layer the calculations cannot read is said once, here.
+    if !errors.is_empty() {
+        return Err(errors);
+    }
     let calc_layers: &[Layer] = match void_split {
         Some((index, _)) => &layers[..index],
         None => &layers,
     };
     let ht = heat_transfer(calc_layers, pitch);
-    let iso = combined(calc_layers, pitch);
+    let iso = combined(calc_layers, pitch, 1);
     let series = series_only(calc_layers, pitch);
-    let mut all_errors = errors;
-    all_errors.extend(iso.errors.iter().cloned());
-    all_errors.extend(series.errors.iter().cloned());
+    let mut all_errors = iso.errors;
     let (r_mean, r_series) = if half {
         (iso.mean / 2.0, series.r / 2.0)
     } else {
@@ -1255,7 +1254,7 @@ pub fn assembly_fabric(
     if let Some((index, _)) = void_split {
         let below = &layers[index + 1..];
         if !below.is_empty() {
-            let g = combined(below, pitch);
+            let g = combined(below, pitch, index + 2);
             all_errors.extend(g.errors.iter().cloned());
             r_g = g.mean;
         }
@@ -1371,14 +1370,40 @@ fn cell_number(v: Option<&Value>) -> Option<f64> {
     }
 }
 
+/// The number of the first layer that has no material, or whose studs have none: the library does not
+/// have it, or none is chosen yet (the editor's `lacksMaterial`).
+pub(crate) fn layer_without_material(envelope: &Value) -> Option<usize> {
+    let blank = |v: &Value, key: &str| {
+        v.get(key)
+            .and_then(Value::as_str)
+            .is_none_or(|id| id.trim().is_empty())
+    };
+    envelope
+        .pointer("/assemblySnapshot/layers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .position(|layer| {
+            layer.get("kind").and_then(Value::as_str) != Some("cavity")
+                && (blank(layer, "materialId")
+                    || layer
+                        .get("repeatingBridges")
+                        .and_then(Value::as_array)
+                        .is_some_and(|b| b.iter().any(|b| blank(b, "bridgeMaterialId"))))
+        })
+        .map(|index| index + 1)
+}
+
 /// The values an element row's applied build-up gives it, in its `extra_json`, in place of any it
 /// stores: U and R (a ground floor's R_f, R_g and void height), the construction basis, and the
 /// areal heat capacity as the target takes it (`areal`, `None` where no pinned wrapper was
 /// checked). The converter's working copy of the build-up also takes the resistance and heat
-/// capacity, for the existing-building wall layers. A build-up whose layers give no value (a
-/// material without its conductivity, an invalid stack) leaves the row's own values; its heat
-/// capacity still follows the target's scale (`derive_assembly_areal_heat_capacity`). A value the
-/// user typed sets the build-up aside (`_vulcan_assembly_v1_overridden`), so this never sees it.
+/// capacity, for the existing-building wall layers. A layer with no
+/// material is refused by its number: the row's own values are not those of its layers. A build-up
+/// whose layers give no value for another reason (a material without its conductivity, an invalid
+/// stack) leaves the row's own values; its heat capacity still follows the target's scale
+/// (`derive_assembly_areal_heat_capacity`). A value the user typed sets the build-up aside
+/// (`_vulcan_assembly_v1_overridden`), so this never sees it.
 pub(crate) fn derive_assembly_row(
     row: &Row,
     areal: Option<crate::ArealHeatCapacityInput>,
@@ -1417,12 +1442,16 @@ pub(crate) fn derive_assembly_row(
     if !annex_errors.is_empty() {
         return Err(annex_errors);
     }
-    let Ok(fabric) = assembly_fabric(envelope, element) else {
-        return Ok(crate::target_mappings::derive_assembly_areal_heat_capacity(
-            row,
-            areal,
-            element_type,
-        ));
+    let fabric = match assembly_fabric(envelope, element) {
+        Ok(fabric) => fabric,
+        Err(errors) if layer_without_material(envelope).is_some() => return Err(errors),
+        Err(_) => {
+            return Ok(crate::target_mappings::derive_assembly_areal_heat_capacity(
+                row,
+                areal,
+                element_type,
+            ))
+        }
     };
     let mut extra = extra.clone();
     if ground {
@@ -1492,6 +1521,14 @@ const DERIVED_VALUES: [(&str, &str); 6] = [
     ("areal_heat_capacity", "areal heat capacity"),
 ];
 
+/// Marks the converter's working copy of an element whose build-up the run refuses (E074).
+pub(crate) const BUILD_UP_REFUSED: &str = "_vulcan_build_up_refused";
+
+/// Whether an element's `key` is its build-up, or a value its build-up gives it.
+pub(crate) fn of_build_up(key: &str) -> bool {
+    key == "vulcan_assembly_v1" || DERIVED_VALUES.iter().any(|(derived, _)| *derived == key)
+}
+
 fn shown(v: &Value) -> String {
     v.as_str().map_or_else(|| v.to_string(), str::to_string)
 }
@@ -1507,7 +1544,7 @@ pub(crate) fn derive_assembly_rows(
     Vec<(String, String, String)>,
 ) {
     let mut warnings = Vec::new();
-    // (zone, element name, message) for each element whose Annex F inputs the run refuses.
+    // (zone, element name, message) for each element whose layers or Annex F inputs the run refuses.
     let mut refused = Vec::new();
     for rows in csv.values_mut() {
         for row in rows.iter_mut() {
@@ -1519,6 +1556,12 @@ pub(crate) fn derive_assembly_rows(
                     let (zone, name) = (cell("Zone"), cell("Name"));
                     for e in errors {
                         refused.push((zone.to_string(), name.to_string(), format!("{name}: {e}")));
+                    }
+                    // Nothing reads the refused build-up or a value stored from it, so no other
+                    // message is about it.
+                    if let Some(extra) = row.get_mut("extra_json").and_then(Value::as_object_mut) {
+                        extra.retain(|key, _| !of_build_up(key));
+                        extra.insert(BUILD_UP_REFUSED.into(), true.into());
                     }
                     continue;
                 }
@@ -1888,9 +1931,55 @@ mod tests {
     }
 
     #[test]
-    fn a_layer_without_its_conductivity_gives_no_value() {
-        let mut layers: Vec<Value> = WALL.iter().map(|(l, t)| layer(*l, *t)).collect();
+    fn a_layer_with_one_fault_is_said_once() {
+        let errors = |change: &dyn Fn(&mut serde_json::Map<String, Value>)| {
+            let mut layers: Vec<Value> = WALL.iter().map(|(l, t)| layer(*l, *t)).collect();
+            change(layers[1].as_object_mut().unwrap());
+            assembly_fabric(&envelope(layers), element("BuildingElementOpaque"))
+                .err()
+                .unwrap()
+        };
+        assert_eq!(
+            errors(&|l| {
+                l.remove("lambda_W_mK");
+                l.insert("materialId".into(), json!(""));
+            }),
+            ["Layer 2: choose a material."]
+        );
+        assert_eq!(
+            errors(&|l| {
+                l.remove("lambda_W_mK");
+            }),
+            ["Layer 2: its material has no conductivity. Choose another material."]
+        );
+        let bridge = errors(&|l| {
+            l.insert(
+                "repeatingBridges".into(),
+                json!([{"definition": {"mode": "fraction", "fraction": 0.15}}]),
+            );
+        });
+        assert_eq!(
+            bridge,
+            ["Layer 2: Repeating bridge 1: choose a bridge material."]
+        );
+        // Under a floor's void, a layer keeps its number in the build-up.
+        let mut layers: Vec<Value> = [(0.13, 0.02), (0.04, 0.1)]
+            .iter()
+            .map(|(l, t)| layer(*l, *t))
+            .collect();
         layers[1].as_object_mut().unwrap().remove("lambda_W_mK");
-        assert!(assembly_fabric(&envelope(layers), element("BuildingElementOpaque")).is_err());
+        layers.insert(
+            1,
+            json!({"kind": "cavity", "ventilation": "well_ventilated", "gap_thickness_m": 0.2, "surface_emissivity": "high"}),
+        );
+        let floor = AssemblyElement {
+            pitch: 180.0,
+            floor_type: Some("Suspended_floor"),
+            ..element("BuildingElementGround")
+        };
+        assert_eq!(
+            assembly_fabric(&envelope(layers), floor).err().unwrap(),
+            ["Layer 3: its material has no conductivity. Choose another material."]
+        );
     }
 }

@@ -7,6 +7,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 
 import type { GeometrySchemaPort } from '../../../packages/geometry-editor-host/src/schemaPort';
+import { targetFieldRules } from '../../../packages/geometry-editor-host/src/targetFieldRules';
 import { parseCsvToGeometry } from '../../../packages/geometry-editor/src/geometry/io/parseCsvToGeometry';
 import { selectPartFData } from '../../../packages/geometry-editor/src/geometry/validation/partF/index';
 import type { ModelCheck } from '../../../packages/geometry-editor/src/geometry/validation/validateElement';
@@ -95,11 +96,13 @@ async function profileSchemaPort(profile: CliModelProfile): Promise<GeometrySche
   // As the editors load them: a pinned target's one schema for both modes (the app), else the Core and FHS schemas
   // (the Community editor), whose ventilation subtypes the Core checks also read.
   configureGeometrySchemaAssetSource({ loadText: async (schemaMode) => (profile === 'epc' ? epcSchemaText : communitySchemaText(schemaMode)) });
+  const rules = savedCsvRulesForProfile(profile);
   const port: GeometrySchemaPort = {
     ...cliSchemaPort(profile),
     targetSchemaMode: () => mode,
     targetRules: (modelSettings) => ({
-      ...savedCsvRulesForProfile(profile)(modelSettings),
+      ...rules(modelSettings),
+      ...targetFieldRules(profile, rules(modelSettings).constructionBands),
       // As in the app, the converter owns which inputs the run needs: `convert` and `preflight` report them. The
       // schema's required list does not stand in, because check reads the file without the editor's open fixes,
       // which write in values (such as the template's fabric) that list would ask for.

@@ -1125,6 +1125,25 @@ pub fn transform_changed_geometry_csv(
     builder.name_csv_rows(&mut schema_errors);
     hemie::name_sources(&builder.provenance(), &mut schema_errors);
     errors.extend(schema_errors);
+    // A build-up refused (E074) is named once: its layers give the values the element then lacks.
+    let refused: Vec<String> = errors
+        .iter()
+        .filter(|e| e.code == "E074")
+        .map(|e| e.path.clone())
+        .collect();
+    errors.retain(|e| {
+        // A value that is wrong has its own path; one that is missing has its element's.
+        let missing =
+            (e.message.strip_prefix('"')).and_then(|m| m.strip_suffix("\" is a required property"));
+        !refused.iter().any(|path| {
+            (e.path.strip_prefix(path.as_str()))
+                .and_then(|rest| {
+                    rest.strip_prefix('/')
+                        .or(missing.filter(|_| rest.is_empty()))
+                })
+                .is_some_and(assembly_u_value::of_build_up)
+        })
+    });
     no_hot_water_source(&model, request.profile, &mut errors);
     errors.extend(validate_target_input(
         &model,

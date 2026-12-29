@@ -480,9 +480,8 @@ fn a_bay_and_its_roof_part_convert_as_ordinary_elements_on_fhs_and_an_epc_new_bu
 
 /// Off the existing building, a bay's ground floor is part of the ground floor it extends: its
 /// area and exposed edges join that floor's, the opening between them is inside the slab, and the
-/// bay floor is no element of its own. Each floor's exposed perimeter counts the edges under an
-/// external wall: the opening, open on most bays, is in neither; a low bay's strip of wall over it
-/// was in both (36.4 + 6.4 - 2 x 2.4). The converter records the join for the editor.
+/// bay floor is no element of its own. The saved exposed perimeters leave the opening out, under a
+/// low bay's strip of wall too, so they add as they are. The converter records the join for the editor.
 #[test]
 fn a_bay_floor_joins_the_ground_floor_it_extends() {
     let bay_roofs = BAYS.map(|name| format!("tests/fixtures/bay_roofs/{name}.csv"));
@@ -503,13 +502,10 @@ fn a_bay_floor_joins_the_ground_floor_it_extends() {
     .map(|name| format!("../../apps/cli/src/__tests__/fixtures/{name}.csv"));
     for path in bay_roofs.iter().chain(&saved).chain(&cli) {
         let csv = read(path);
-        let low = csv.contains("over the bay");
         // The two-storey fixtures saved their floor's outline (25.8 m, with the party wall) as its
         // perimeter, not the exposed perimeter the editor derives, so their perimeter is not checked.
         let (area, perimeter) = if csv.contains("Bay 1 floor,Zone 1,BuildingElementGround,1.6,") {
             (35.6 + 1.6, None)
-        } else if low {
-            (78.89 + 1.92, Some(36.4 + 6.4 - 2.0 * 2.4))
         } else if path.contains("canted") {
             (78.89 + 1.28, Some(34.0 + 3.063))
         } else if path.contains("bow") {
@@ -678,17 +674,16 @@ fn a_large_bay_floor_with_another_build_up_stays_as_its_own_floor() {
     }
 }
 
-/// A low bay's strip of wall over its opening is counted in the exposed perimeter of both floors,
-/// as the editor derives them. A bay floor that stays as its own floor (another build-up, 5 m² or
-/// more) is inside the dwelling along that strip: it comes off each floor's perimeter, as it comes
-/// off twice when the two join. Floor 36.4 - 2.4 = 34 m; bay floor 6.4 - 2.4 = 4 m.
+/// The saved exposed perimeters leave a bay's opening out, under a low bay's strip of wall too, so a
+/// bay floor that stays as its own floor (another build-up, 5 m² or more) takes nothing off them:
+/// 34 m and 4 m, 38 m for the whole ground floor.
 #[test]
-fn a_low_bay_floor_that_stays_apart_loses_the_strip_over_its_opening() {
+fn a_low_bay_floor_that_stays_apart_keeps_the_saved_perimeters() {
     let csv = read("../../apps/cli/src/__tests__/fixtures/bungalow_low_box_bay.csv")
         .replace("IsExistingBuilding,TRUE", "IsExistingBuilding,FALSE")
         .replace(
-            "Bay 1 floor,Zone 1,BuildingElementGround,1.92,,,,6.4,Slab_no_edge_insulation,,0.3,,,",
-            "Bay 1 floor,Zone 1,BuildingElementGround,6,,,,6.4,Slab_no_edge_insulation,,0.3,,,",
+            "Bay 1 floor,Zone 1,BuildingElementGround,1.92,,,,4,Slab_no_edge_insulation,,0.3,,,",
+            "Bay 1 floor,Zone 1,BuildingElementGround,6,,,,4,Slab_no_edge_insulation,,0.3,,,",
         )
         .replace(
             r#"""thermal_resistance_floor_construction"":6.12,""psi_wall_floor_junc"":0.16,""hemie_bundle"""#,
@@ -698,7 +693,6 @@ fn a_low_bay_floor_that_stays_apart_loses_the_strip_over_its_opening() {
     for (target, output) in [("FHS", fhs(csv.clone())), ("EPC new build", epc(csv))] {
         let els = elements(&output);
         assert!(els.contains_key("Bay 1 floor"), "{target}");
-        // HEM takes the whole floor's exposed perimeter on each: 34 + 4.
         assert_eq!(els["Floor"]["perimeter"], 38.0, "{target}");
         assert_eq!(els["Bay 1 floor"]["perimeter"], 38.0, "{target}");
     }

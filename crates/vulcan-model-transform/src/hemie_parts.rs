@@ -1280,8 +1280,9 @@ pub(crate) fn shared_ground(a: &[P], b: &[P]) -> Vec<Vec<P>> {
 
 /// `ring` with each corner of `other` that is within 1 mm of one of its edges, between its ends,
 /// added to that edge. Without it, an edge that runs along the other outline's corners a few µm
-/// off them leaves slivers, and `faces` can take the wrong turn at them and lose the area shared.
-fn with_corners_of(ring: &[P], other: &[P]) -> Vec<P> {
+/// off them leaves slivers, and `faces` can take the wrong turn at them and lose the area shared,
+/// or join two areas through a sliver.
+pub(super) fn with_corners_of(ring: &[P], other: &[P]) -> Vec<P> {
     let line = |(a, b): (P, P)| {
         let mut line = through(a, b, other, 1e-3);
         line.pop();
@@ -1458,9 +1459,19 @@ pub(super) fn split(
 ) -> (Vec<Part>, Vec<Option<Vec<P>>>) {
     let mut out = Vec::new();
     let mut room_outline = vec![None; rooms.len()];
+    // A crossing drawn a little off a corner is that corner (`join_corners`).
+    let whole = |mut poly: Vec<P>| -> Vec<P> {
+        let same = |a: P, b: P| dist(a, b) <= SAME_CORNER;
+        // Neighbours only: an outline can come back to a corner where two areas touch.
+        poly.dedup_by(|next, kept| same(*next, *kept));
+        if poly.len() > 1 && same(poly[0], poly[poly.len() - 1]) {
+            poly.pop();
+        }
+        poly
+    };
     let parts: Vec<Part> = (parts.into_iter())
         .map(|part| Part {
-            poly: without_spikes(part.poly),
+            poly: whole(without_spikes(part.poly)),
             ..part
         })
         .collect();
@@ -1542,16 +1553,6 @@ pub(super) fn split(
             out.push(part);
             continue;
         }
-        // A crossing drawn a little off a corner is that corner (`join_corners`).
-        let whole = |poly: Vec<P>| -> Vec<P> {
-            let mut kept: Vec<P> = Vec::new();
-            for v in poly {
-                if kept.iter().all(|q| dist(*q, v) > SAME_CORNER) {
-                    kept.push(v);
-                }
-            }
-            kept
-        };
         let mut made: Vec<Part> = (result.into_iter())
             .map(|(poly, beside)| piece(whole(poly), beside))
             .collect();
@@ -5022,7 +5023,7 @@ Basement floor,Z,BuildingElementGround,48,,,,,Heated_basement,2.5,,,,"0.000,0.00
     /// slopes differ in insulation, so one is the roof of a part of its own, and an
     /// extension open to both across the line between them: that line's end is a corner of the
     /// extension too, so the three parts share their edges to the last decimal place (HEMIE
-    /// refuses parts that overlap by more than 1e-9 m²).
+    /// refuses parts that overlap by more than 1e-9 m²). So do a storey and the lower roof beside it.
     #[test]
     fn parts_that_meet_along_an_open_edge_share_their_corners() {
         let turn = |q: &P| {
@@ -5094,6 +5095,79 @@ Basement floor,Z,BuildingElementGround,48,,,,,Heated_basement,2.5,,,,"0.000,0.00
                     );
                 }
             }
+        }
+        // Upper storeys over part of the storey below: each storey's walls, one per side, and each
+        // flat roof with its level.
+        let converts = |storeys: &[Vec<P>], roofs: &[(i64, Vec<P>)]| {
+            let mut exposed: Vec<String> = Vec::new();
+            for (level, ring) in storeys.iter().enumerate() {
+                let base = format!(",0,{:.1},FALSE", 2.8 * level as f64);
+                let walls = box_walls(ring, &[level as i64]);
+                exposed.extend(walls.iter().map(|w| w.replace(",0,0,FALSE", &base)));
+            }
+            // The front door is on the longest wall, so that wall's part is the main one.
+            let (host, (a, b)) = (edges(&storeys[0]).enumerate())
+                .max_by(|(_, x), (_, y)| dist(x.0, x.1).total_cmp(&dist(y.0, y.1)))
+                .unwrap();
+            let on = |k: f64| add(a, scale(sub(b, a), k));
+            let door = door("Door", &format!("W0{host}"), on(0.4), on(0.6));
+            exposed.push(door + r#""{""is_front_door"":true}""#);
+            for (k, (level, ring)) in roofs.iter().enumerate() {
+                let area = format!("Opaque,{:.3},", signed_area(ring).abs());
+                exposed.push(
+                    plane(&format!("R{k}"), *level, ring, 0.0, 0.0, false)
+                        .replace("Opaque,10,", &area)
+                        .replace(",5.6,", &format!(",{:.1},", 2.8 * *level as f64)),
+                );
+            }
+            let (_, errors, _) = run(&csv(SETTINGS, &exposed, &ground(&storeys[0])));
+            assert!(errors.is_empty(), "{storeys:?}: {errors:#?}");
+        };
+        // The wall over the lower roof is in two pieces, which meet at a corner that the ground
+        // storey does not have.
+        for degrees in [10.0, 25.0, 40.0, 55.0, 70.0, 85.0] {
+            let t = |q: P| turned_point(q, degrees);
+            let [a, b, c, d] = BOX.map(t);
+            let (west, middle, east) = (t([0.0, 2.0]), t([3.0, 2.0]), t([8.0, 2.0]));
+            let upper = vec![west, middle, east, c, d];
+            let lower = (1, vec![west, a, b, east]);
+            converts(&[vec![a, b, c, d], upper.clone()], &[(2, upper), lower]);
+        }
+        let ring = |text: &str| -> Vec<P> {
+            let point = |p: &str| {
+                let (x, y) = p.split_once(',').unwrap();
+                [x, y].map(|v| crate::builder::parse_finite(v).unwrap())
+            };
+            text.split('|').map(point).collect()
+        };
+        type Plan<'a> = (&'a [&'a str], &'a [(i64, &'a str)]);
+        let plans: [Plan; 4] = [
+            // An L under one arm's upper storey.
+            (
+                &["0,0|3.015,4.225|-5.132,10.04|-6.977,7.454|-4.694,5.826|-5.865,4.185", "-0.35,6.627|-5.132,10.04|-6.977,7.454|-5.546,6.433|-3.602,5.046|-2.194,4.042"],
+                &[(1, "0,0|3.015,4.225|-0.35,6.627|-2.194,4.042|-4.694,5.826|-5.865,4.185"), (2, "-0.35,6.627|-5.132,10.04|-6.977,7.454|-2.194,4.042")],
+            ),
+            // A U: the upper storey's wall passes the lower corners between the two arms at under
+            // a millimetre, and the strip there joined the arms as one part.
+            (
+                &["0,0|2.913,-2.124|5.3,1.15|8.269,-1.015|5.881,-4.289|8.502,-6.199|12.184,-1.149|3.682,5.05", "2.387,3.274|10.889,-2.925|12.184,-1.149|3.682,5.05"],
+                &[(1, "5.881,-4.289|8.502,-6.199|10.889,-2.925|8.269,-1.015"), (1, "0,0|2.913,-2.124|5.3,1.15|2.387,3.274"), (2, "2.387,3.274|10.889,-2.925|12.184,-1.149|3.682,5.05")],
+            ),
+            // A corner put outside one part moves an edge past a corner put outside before it.
+            (
+                &["0,0|1.093,-1.64|5.498,-8.251|11.509,-4.246|10.066,-2.081|6.696,-4.326|4.613,-1.202|7.984,1.044|6.011,4.005", "0,0|5.498,-8.251|8.138,-6.492|7.259,-5.173|3.25,0.845|2.641,1.759|0.956,0.637"],
+                &[(1, "6.696,-4.326|8.138,-6.492|11.509,-4.246|10.066,-2.081"), (1, "2.641,1.759|4.613,-1.202|7.984,1.044|6.011,4.005"), (2, "5.498,-8.251|8.138,-6.492|2.641,1.759|0,0")],
+            ),
+            // Three storeys, where one part's outline had a corner twice, under a millimetre apart.
+            (
+                &["0,0|-5.637,3.004|-6.609,1.18|-7.292,-0.104|-8.734,0.664|-10.561,1.638|-11.811,-0.707|-10.524,-1.394|-2.906,-5.453|-2.392,-4.489|-1.656,-3.107", "0,0|-2.329,1.241|-5.637,3.004|-8.543,-2.449|-5.215,-4.223|-2.906,-5.453|-1.656,-3.107|-0.921,-1.728", "-1.656,-3.107|-5.031,-1.309|-7.292,-0.104|-7.929,-1.298|-8.543,-2.449|-6.281,-3.655|-4.124,-4.804|-2.906,-5.453|-2.129,-3.996"],
+                &[(1, "-7.292,-0.104|-10.561,1.638|-11.811,-0.707|-8.543,-2.449"), (2, "-5.637,3.004|-7.292,-0.104|-1.656,-3.107|0,0"), (3, "-7.292,-0.104|-8.543,-2.449|-2.906,-5.453|-1.656,-3.107")],
+            ),
+        ];
+        for (storeys, roofs) in plans {
+            let storeys: Vec<Vec<P>> = storeys.iter().map(|t| ring(t)).collect();
+            let roofs: Vec<(i64, Vec<P>)> = roofs.iter().map(|(l, t)| (*l, ring(t))).collect();
+            converts(&storeys, &roofs);
         }
     }
 
@@ -8598,7 +8672,10 @@ Basement floor,Z,BuildingElementGround,48,,,,,Heated_basement,2.5,,,,"0.000,0.00
             let ring = |s: usize| linear_ring(storeys[s]["floorplan"].as_str().unwrap()).unwrap();
             let (drawn, sent) = (ring(0), ring(1));
             assert_eq!(sent.len(), 5, "{degrees}: {sent:?}");
-            for p in &sent {
+            // The other corners are the outline's own. HEMIE compares only different parts.
+            let added: Vec<P> = sent.into_iter().filter(|p| !drawn.contains(p)).collect();
+            assert_eq!(added.len(), 1, "{degrees}: {added:?}");
+            for p in &added {
                 let p = round(*p);
                 let out = edges(&drawn)
                     .map(|(a, b)| cross(unit(sub(b, a)), sub(p, a)))

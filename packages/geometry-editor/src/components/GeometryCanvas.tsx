@@ -134,7 +134,7 @@ import { nearestPlanCorner, PLAN_SNAP_REACH_PX } from '../lib/planCorners';
 import { isNoSnapKeyHeld } from '../lib/noSnapKey';
 import { drawSnapFeedback, NO_DRAW_SNAP_FEEDBACK } from '../lib/drawSnapFeedback';
 import { resolveThermalBridgeLineMode } from '../lib/thermalBridgeLinearGeometry';
-import { writeTbLineMode, type TbLineMode } from '../lib/thermalBridgeLineMode';
+import { writeTbLineMode } from '../lib/thermalBridgeLineMode';
 import { loadBundledAssemblyLibrary } from '../lib/assemblyLibrary';
 import type { ExternalDetailCataloguePort } from '../geometry/thermalBridge/externalDetailContracts';
 import { orientation360SlopedFromFirstEdge } from '../lib/openingSegmentOutward';
@@ -148,7 +148,9 @@ import {
   createServiceLineCoordinates,
   getServiceLineLengthFromCoordinates,
   getServiceLinePlanLengthFromCoordinates,
-  inferServiceLineModeFromCoordinates,
+  resolveServiceLineMode,
+  serviceLineHasNoRun,
+  setServiceLineEndHeight,
   isServiceLineDrawMode,
   isServiceLineElementType,
   serviceLineModeFromDrawMode,
@@ -972,23 +974,6 @@ const isTextEditingEventTarget = (target: EventTarget | null): boolean => {
   return tagName === 'input' || tagName === 'textarea' || tagName === 'select';
 };
 
-function createServiceLineCoordinatesWithEndpointZ(
-  start: { x: number; y: number },
-  end: { x: number; y: number },
-  startZ: number,
-  endZ: number,
-  mode: TbLineMode,
-): Array<{ x: number; y: number; z: number }> {
-  const coords = createServiceLineCoordinates(start, end, startZ, mode);
-  if (mode === 'plan') {
-    return coords.map((coord) => ({ ...coord, z: roundToTwoDecimals(startZ) }));
-  }
-  return [
-    { ...coords[0], z: roundToTwoDecimals(startZ) },
-    { ...coords[1], z: roundToTwoDecimals(endZ) },
-  ];
-}
-
 const getDormerBundleSelectionIds = (
   elementId: string,
   elementsById: Record<string, Element>,
@@ -1528,7 +1513,6 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
   const [developmentContextHoveredStem, setDevelopmentContextHoveredStem] = useState<string | null>(null);
   const [showLineDimensions, setShowLineDimensions] = useState(true);
   const [serviceLineDraftStartZ, setServiceLineDraftStartZ] = useState('');
-  const [serviceLineDraftEndZ, setServiceLineDraftEndZ] = useState('');
   const serviceLineDraftAnchorKeyRef = useRef<string | null>(null);
   const [multiDrawModifierHeld, setMultiDrawModifierHeld] = useState(false);
   const [panModifierHeld, setPanModifierHeld] = useState(false);
@@ -2491,7 +2475,6 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     if (!isDuctOrPipeElementType(drawElementType) || !isServiceLineDrawMode(drawMode)) {
       serviceLineDraftAnchorKeyRef.current = null;
       setServiceLineDraftStartZ('');
-      setServiceLineDraftEndZ('');
       return;
     }
 
@@ -2517,38 +2500,21 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
       selectedEndMatchesAnchor && typeof selectedEnd.z === 'number' && Number.isFinite(selectedEnd.z)
         ? selectedEnd.z
         : serviceLineDrawBaseZ;
-    const mode = serviceLineModeFromDrawMode(drawMode);
-    const baseKey = [
+    const key = [
       anchor ? `${formatServiceLineEditorNumber(anchor.x)},${formatServiceLineEditorNumber(anchor.y)}` : 'no-anchor',
       selectedElement?.id ?? 'none',
       formatServiceLineEditorNumber(fallbackStartZ),
     ].join(':');
-    const key = `${baseKey}|${mode}`;
     if (serviceLineDraftAnchorKeyRef.current === key) return;
 
-    const previousBaseKey = serviceLineDraftAnchorKeyRef.current?.split('|')[0] ?? null;
-    const preserveExistingDraft = previousBaseKey === baseKey;
-    const preservedStartZ = preserveExistingDraft ? parseEditorDecimal(serviceLineDraftStartZ) : null;
-    const preservedEndZ = preserveExistingDraft ? parseEditorDecimal(serviceLineDraftEndZ) : null;
-    const startZ = preservedStartZ ?? fallbackStartZ;
-    const endZ =
-      mode === 'plan'
-        ? startZ
-        : preservedEndZ !== null && Math.abs(preservedEndZ - startZ) > 1e-6
-          ? preservedEndZ
-          : startZ + 1;
-
     serviceLineDraftAnchorKeyRef.current = key;
-    setServiceLineDraftStartZ(formatServiceLineEditorNumber(startZ));
-    setServiceLineDraftEndZ(formatServiceLineEditorNumber(endZ));
+    setServiceLineDraftStartZ(formatServiceLineEditorNumber(fallbackStartZ));
   }, [
     drawElementType,
     drawMode,
     drawPoints,
     elementsById,
     selection,
-    serviceLineDraftEndZ,
-    serviceLineDraftStartZ,
     serviceLineDrawBaseZ,
   ]);
   /* eslint-enable react-hooks/set-state-in-effect */
@@ -4359,7 +4325,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
       return null;
     }
     const [start, end] = coordinates;
-    const mode = inferServiceLineModeFromCoordinates(coordinates);
+    const mode = resolveServiceLineMode(element);
     const midpoint = {
       x: (start.x + end.x) / 2,
       y: (start.y + end.y) / 2,
@@ -4390,11 +4356,10 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     } as Partial<Element>);
     const end = coordinates[1];
     if (end && activeServiceLineElementId === element.id && isServiceLineDrawMode(drawMode)) {
-      setDrawPoints([{ x: end.x, y: end.y }]);
+      setDrawPoints(serviceLineHasNoRun(coordinates) ? [] : [{ x: end.x, y: end.y }]);
       setServiceLineDraftStartZ(formatServiceLineEditorNumber(end.z));
-      setServiceLineDraftEndZ(formatServiceLineEditorNumber(end.z + 1));
     }
-  }, [activeServiceLineElementId, drawMode, setDrawPoints, setServiceLineDraftEndZ, setServiceLineDraftStartZ, updateElement]);
+  }, [activeServiceLineElementId, drawMode, setDrawPoints, setServiceLineDraftStartZ, updateElement]);
 
   const commitActiveServiceLinePlanLength = useCallback((rawValue: string) => {
     const editor = activeServiceLinePillGeometry;
@@ -4406,20 +4371,12 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     updateActiveServiceLineCoordinates(editor.element, coordinates);
   }, [activeServiceLinePillGeometry, updateActiveServiceLineCoordinates]);
 
-  const commitActiveServiceLineZ = useCallback((endpoint: 'start' | 'end' | 'both', rawValue: string) => {
+  const commitActiveServiceLineZ = useCallback((end: 0 | 1, rawValue: string) => {
     const editor = activeServiceLinePillGeometry;
     if (!editor) return;
     const z = parseEditorDecimal(rawValue);
     if (z === null) return;
-    const next = editor.coordinates.map((coord) => ({ ...coord }));
-    if (!next[0] || !next[1]) return;
-    if (endpoint === 'start' || endpoint === 'both') {
-      next[0].z = roundToTwoDecimals(z);
-    }
-    if (endpoint === 'end' || endpoint === 'both') {
-      next[1].z = roundToTwoDecimals(z);
-    }
-    updateActiveServiceLineCoordinates(editor.element, next);
+    updateActiveServiceLineCoordinates(editor.element, setServiceLineEndHeight(editor.element, end, z));
   }, [activeServiceLinePillGeometry, updateActiveServiceLineCoordinates]);
 
   const resolveAxisLockedPoint = useCallback((
@@ -4482,19 +4439,13 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
       let nextSegmentLengthPreview: DrawingPreviewSegment = EMPTY_SEGMENT_LENGTH_PREVIEW;
       drawSnapTargetRef.current = chosen;
 
-      // A bay or conservatory draws its own lengths (`bundleDrawHost`).
-      if (activePoints.length > 0 && drawMode !== 'bay' && drawMode !== 'conservatory') {
+      // A bay or conservatory draws its own lengths (`bundleDrawHost`); a vertical line has none until it is entered.
+      if (activePoints.length > 0 && drawMode !== 'bay' && drawMode !== 'conservatory' && drawMode !== 'tb-vertical-line') {
         const lastPoint = activePoints[activePoints.length - 1];
-        const verticalServicePreview = drawMode === 'tb-vertical-line';
-        const previewPoint = verticalServicePreview ? lastPoint : chosen || mouseWorld;
-        const distance = verticalServicePreview
-          ? Math.abs(
-              (parseEditorDecimal(serviceLineDraftEndZ) ?? serviceLineDrawBaseZ + 1) -
-              (parseEditorDecimal(serviceLineDraftStartZ) ?? serviceLineDrawBaseZ),
-            )
-          : snapRes.bends.length > 0
-            ? Math.abs(previewPoint.x - lastPoint.x) + Math.abs(previewPoint.y - lastPoint.y)
-            : Math.hypot(previewPoint.x - lastPoint.x, previewPoint.y - lastPoint.y);
+        const previewPoint = chosen || mouseWorld;
+        const distance = snapRes.bends.length > 0
+          ? Math.abs(previewPoint.x - lastPoint.x) + Math.abs(previewPoint.y - lastPoint.y)
+          : Math.hypot(previewPoint.x - lastPoint.x, previewPoint.y - lastPoint.y);
         // A bent route anchors its length label at its first bend (an L's elbow).
         const midpointCanvas = worldToCanvas(
           snapRes.bends[0] ?? {
@@ -4578,7 +4529,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     } else {
       setSpaceLabelHoverPointIfChanged(null);
     }
-  }, [drawMode, drawPoints, setHoverPoint, canEditOutline, roomWalls, elementsById, selection, scale, panOffset, canvasCenter, currentFloorZ, spaceLabellerOpen, spaceLabellerSelectedLabelId, spaceLabelsById, setSpaceLabelHoverPointIfChanged, getStageViewportPointer, drawSnapTargetRef, setDrawAngleSnapped, setDrawCursor, setDrawingTooltip, drawingPreviewSignal, beginDrawingPreviewInteraction, endDrawingPreviewInteraction, serviceLineDraftEndZ, serviceLineDraftStartZ, serviceLineDrawBaseZ, resolveDrawSnap, partOpeningRefusalAt]);
+  }, [drawMode, drawPoints, setHoverPoint, canEditOutline, roomWalls, elementsById, selection, scale, panOffset, canvasCenter, currentFloorZ, spaceLabellerOpen, spaceLabellerSelectedLabelId, spaceLabelsById, setSpaceLabelHoverPointIfChanged, getStageViewportPointer, drawSnapTargetRef, setDrawAngleSnapped, setDrawCursor, setDrawingTooltip, drawingPreviewSignal, beginDrawingPreviewInteraction, endDrawingPreviewInteraction, resolveDrawSnap, partOpeningRefusalAt]);
 
   // The no-snap key changes where the next click goes: the hint follows it with the pointer still.
   useEffect(() => {
@@ -6443,15 +6394,22 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
           const multiDrawActive = isMultiDrawActiveForEvent(e?.evt);
           const serviceLineMode = serviceLineModeFromDrawMode(drawMode);
           const draftStartZ = parseEditorDecimal(serviceLineDraftStartZ) ?? serviceLineDrawBaseZ;
-          const draftEndZ =
-            serviceLineMode === 'plan'
-              ? draftStartZ
-              : parseEditorDecimal(serviceLineDraftEndZ) ?? draftStartZ + 1;
           if (
             isServiceLineElementType(drawElementType)
             && drawMode === 'tb-vertical-line'
-            && drawPoints.length === 0
           ) {
+            const point = drawPoints[0] ?? mouseWorld;
+            const verticalCoordinates = createServiceLineCoordinates(point, point, draftStartZ);
+            // A line that still has no length stands here: open it, not a second one that hides it.
+            const [at] = verticalCoordinates;
+            const waiting = Object.values(elementsById as Record<string, Element>).find((element) => element.type === drawElementType
+              && serviceLineHasNoRun(element.coordinates)
+              && element.coordinates.every((c) => Math.hypot(c.x - at!.x, c.y - at!.y, c.z - at!.z) < CANVAS_TOLERANCES.snapTol));
+            if (waiting) {
+              setDrawPoints([]);
+              setSelection(selectionForDrawnElement(geometryStore, waiting.id));
+              return;
+            }
             const targetZoneId = resolveDrawTargetZoneId();
             const { elementId, hostPrefill } = beginDrawnElement(targetZoneId, drawElementType);
             const elementZ = currentFloorZ;
@@ -6462,23 +6420,13 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
               ? mergeServiceLineExtraJsonFloorId(
                   {
                     type: drawElementType,
-                    extra_json:
-                      drawElementType === 'ThermalBridgeLinear'
-                        ? writeTbLineMode((drawPresetProps as { extra_json?: unknown })?.extra_json, 'vertical')
-                        : drawElementType === 'MechanicalVentilationDuctwork'
-                          ? undefined
-                        : (drawPresetProps as { extra_json?: unknown })?.extra_json,
+                    extra_json: writeTbLineMode(drawElementType === 'MechanicalVentilationDuctwork'
+                      ? undefined
+                      : (drawPresetProps as { extra_json?: unknown })?.extra_json, 'vertical'),
                   } as Element,
                   Math.floor(Number(currentFloorZ)),
                 )
               : undefined;
-            const verticalCoordinates = createServiceLineCoordinatesWithEndpointZ(
-              mouseWorld,
-              mouseWorld,
-              draftStartZ,
-              draftEndZ,
-              'vertical',
-            );
             updateElement(
               elementId,
               {
@@ -6499,20 +6447,13 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
               type: drawElementType === 'WaterPipework' || drawElementType === 'MechanicalVentilationDuctwork' ? 'global' : 'element',
               id: elementId,
             });
-            const verticalEndPoint = verticalCoordinates[1] ?? verticalCoordinates[0];
-            if (multiDrawActive && verticalEndPoint) {
-              setDrawPoints([{ x: verticalEndPoint.x, y: verticalEndPoint.y }]);
-              setActiveServiceLineElementId(elementId);
-            } else {
-              setDrawPoints([]);
-              setActiveServiceLineElementId(null);
-            }
+            // It has no end to draw on from yet, so the next click starts a new line.
+            setDrawPoints([]);
+            setActiveServiceLineElementId(multiDrawActive ? elementId : null);
             if (!multiDrawActive) {
               setDrawMode('none');
             }
             serviceLineDraftAnchorKeyRef.current = null;
-            setServiceLineDraftStartZ(formatServiceLineEditorNumber(verticalEndPoint?.z ?? draftEndZ));
-            setServiceLineDraftEndZ(formatServiceLineEditorNumber((verticalEndPoint?.z ?? draftEndZ) + 1));
             geometryStore.getState().saveToHistory('drawServiceLine');
             return;
           }
@@ -6534,25 +6475,16 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
                 ? mergeServiceLineExtraJsonFloorId(
                     {
                       type: drawElementType,
-                      extra_json:
-                        drawElementType === 'ThermalBridgeLinear'
-                          ? writeTbLineMode((drawPresetProps as { extra_json?: unknown })?.extra_json, serviceLineMode)
-                          : drawElementType === 'MechanicalVentilationDuctwork'
-                            ? undefined
-                          : (drawPresetProps as { extra_json?: unknown })?.extra_json,
+                      extra_json: writeTbLineMode(drawElementType === 'MechanicalVentilationDuctwork'
+                        ? undefined
+                        : (drawPresetProps as { extra_json?: unknown })?.extra_json, serviceLineMode),
                     } as Element,
                     Math.floor(Number(currentFloorZ)),
                   )
                 : undefined;
             const lineCoordinates =
               isServiceLineElementType(drawElementType)
-                ? createServiceLineCoordinatesWithEndpointZ(
-                    lastPoint,
-                    endPoint,
-                    draftStartZ,
-                    draftEndZ,
-                    serviceLineMode,
-                  )
+                ? createServiceLineCoordinates(lastPoint, endPoint, draftStartZ)
                 : [
                     { x: lastPoint.x, y: lastPoint.y, z: elementZ },
                     { x: endPoint.x, y: endPoint.y, z: elementZ },
@@ -6563,7 +6495,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
             const routePoints = [lastPoint, ...drawSnapClick.bends, endPoint];
             const drawnLegs = drawSnapClick.bends.length > 0
               ? routePoints.slice(1).map((point, i) =>
-                  createServiceLineCoordinatesWithEndpointZ(routePoints[i]!, point, draftStartZ, draftEndZ, serviceLineMode))
+                  createServiceLineCoordinates(routePoints[i]!, point, draftStartZ))
               : [lineCoordinates];
             const placedCoordinates = drawnLegs[drawnLegs.length - 1]!;
             const teeSplits = drawNetworkEdgeFilter
@@ -6699,7 +6631,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
               type: drawElementType === 'WaterPipework' || drawElementType === 'MechanicalVentilationDuctwork' ? 'global' : 'element',
               id: elementId,
             });
-            const placedEndPoint = placedCoordinates[1] ?? { x: endPoint.x, y: endPoint.y, z: draftEndZ };
+            const placedEndPoint = placedCoordinates[1] ?? { x: endPoint.x, y: endPoint.y, z: draftStartZ };
             bendShapeRef.current = 'L';
             drawingPreviewSignal.set({ drawBends: [] });
             setDrawPoints(
@@ -6711,9 +6643,6 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
               setActiveServiceLineElementId(multiDrawActive ? elementId : null);
               serviceLineDraftAnchorKeyRef.current = null;
               setServiceLineDraftStartZ(formatServiceLineEditorNumber(placedEndPoint.z));
-              setServiceLineDraftEndZ(formatServiceLineEditorNumber(
-                serviceLineMode === 'plan' ? placedEndPoint.z : placedEndPoint.z + 1,
-              ));
             } else {
               setActiveServiceLineElementId(null);
             }
@@ -9981,7 +9910,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
                 note: 'z',
                 ariaLabel: 'Z',
                 offsetY: 18,
-                onCommit: (rawValue) => commitActiveServiceLineZ('both', rawValue),
+                onCommit: (rawValue) => commitActiveServiceLineZ(0, rawValue),
               })}
             </>
           );
@@ -10006,7 +9935,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
                 note: 'start z',
                 ariaLabel: 'Start Z',
                 offsetY: 0,
-                onCommit: (rawValue) => commitActiveServiceLineZ('start', rawValue),
+                onCommit: (rawValue) => commitActiveServiceLineZ(0, rawValue),
               })}
               {renderPill({
                 key: 'end-z',
@@ -10015,7 +9944,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
                 note: 'end z',
                 ariaLabel: 'End Z',
                 offsetY: 24,
-                onCommit: (rawValue) => commitActiveServiceLineZ('end', rawValue),
+                onCommit: (rawValue) => commitActiveServiceLineZ(1, rawValue),
               })}
             </>
           );
@@ -10048,7 +9977,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
               note: 'start z',
               ariaLabel: 'Start Z',
               offsetY: 18,
-              onCommit: (rawValue) => commitActiveServiceLineZ('start', rawValue),
+              onCommit: (rawValue) => commitActiveServiceLineZ(0, rawValue),
             })}
             {renderPill({
               key: 'end-z',
@@ -10057,7 +9986,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
               note: 'end z',
               ariaLabel: 'End Z',
               offsetY: 18,
-              onCommit: (rawValue) => commitActiveServiceLineZ('end', rawValue),
+              onCommit: (rawValue) => commitActiveServiceLineZ(1, rawValue),
             })}
           </>
         );

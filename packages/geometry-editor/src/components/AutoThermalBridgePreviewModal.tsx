@@ -92,7 +92,7 @@ const TB_PREVIEW_CATEGORIES: readonly {
   {
     id: 'flat_roof_edge',
     title: 'Flat roof edge',
-    rule: 'Vulcan adds a line along each edge of a flat roof. Select E14 for a flat roof edge or E15 for a parapet.',
+    rule: 'Vulcan adds a line along each edge of a flat roof. Select E14 for a flat roof edge, E15 for a parapet, or E24 where the roof meets a higher wall.',
     roles: ['flat_roof_edge'],
   },
   {
@@ -145,13 +145,6 @@ const TB_PREVIEW_CATEGORIES: readonly {
     roles: ['party_to_external_e18'],
   },
 ];
-
-/** Short hint after each E / P / R letter in the “other junction types” list. */
-const TB_MANUAL_SERIES_HINT: Record<string, string> = {
-  E: 'E7 party floor/ceiling, E10–E18, E22 basement — many are suggested; balconies / some penetrations still manual',
-  P: 'P1–P8: party-wall junctions (P2/P3 auto where modelled); P4/P5: party wall × roof — many still manual',
-  R: 'R1–R3 roof window; R4–R5 ridge; R8–R9 roof × adjacent (room-in-roof); R10 dormer roof tie-back; R11 kerb; R6/R7: you add these lines',
-};
 
 const INVENTORY_BUCKET_ORDER: ThermalBridgeInventoryBucket[] = ['problematic', 'manual_only', 'validated'];
 
@@ -462,11 +455,7 @@ export const AutoThermalBridgePreviewModal: React.FC<AutoThermalBridgePreviewMod
             {manualOnlyJunctionGroups.map(({ series, codes }) => (
               <li key={series} style={{ marginBottom: 4 }}>
                 <strong style={{ color: 'var(--text-input)' }}>{series}</strong>
-                {TB_MANUAL_SERIES_HINT[series] ? (
-                  <span style={{ color: 'var(--text-secondary)' }}> ({TB_MANUAL_SERIES_HINT[series]}): </span>
-                ) : (
-                  ': '
-                )}
+                {': '}
                 <span style={{ fontFamily: 'ui-monospace, monospace', color: 'var(--text-input)', fontSize: 10.5 }}>
                   {codes.join(', ')}
                 </span>

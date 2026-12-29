@@ -75,6 +75,7 @@ describe('saved assembly: inline layers versus bulk apply', () => {
           elementPitchDeg={90}
           opaqueSubtype="wall"
           onApply={onApply}
+          onAddMaterial={vi.fn()}
           workspaceResourcePort={workspacePort}
         />,
       );

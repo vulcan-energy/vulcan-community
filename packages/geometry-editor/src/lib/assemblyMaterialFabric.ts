@@ -1,27 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-/**
- * Which bundled materials appear in the assembly calculator picker by element mode.
- * User-defined materials (`user:mat:…`) are always selectable.
- */
-
 import type { GeometrySchemaMode, GeometrySchemaPort } from '../../../geometry-editor-host/src/schemaPort';
 import { dereferenceSchemaNodeInRoot } from './subschemaCache';
-import type { BundledAssemblyLibrary } from './assemblyLibrary';
-import type { AssemblyElementMode, MaterialRow } from './assemblyTypes';
-import { isOwnMaterialId } from './assemblyUserLibrary';
+import type { AssemblyElementMode } from './assemblyTypes';
 import { resolveFieldLabelContent } from './schemaDescriptionOverrides';
-
-/** Categories omitted for vertical / pitched opaque fabric (not ground-floor). */
-export const OPAQUE_EXCLUDED_MATERIAL_CATEGORIES = new Set(['soils_subgrade', 'carpet']);
-
-/**
- * Soils/subgrade λ rows are omitted for ground-floor assemblies too: HEM already applies a fixed
- * ground-layer resistance R_gr; summing soil as a solid layer would inflate
- * thermal_resistance_floor_construction and mislead users (see Assembly PRD §7.2).
- */
-export const GROUND_EXCLUDED_MATERIAL_CATEGORIES = new Set(['soils_subgrade']);
 
 /** UI-only: adjacent heated horizontal polygon fabric modelled as a party floor. Stored in extra_json; stripped before HEM merge. */
 export const VULCAN_UI_PARTY_ELEMENT_KEY = '_vulcan_ui_party_element' as const;
@@ -88,110 +71,6 @@ export function isVulcanUiPartyFloorElement(element: PartyFloorFlagCandidate | n
   if (!Array.isArray(element.coordinates) || element.coordinates.length < 3) return false;
   const pitch = element.pitch ?? 0;
   return pitch === 0 || pitch === 180;
-}
-
-export function materialSelectableInAssemblyCalculator(
-  elementMode: AssemblyElementMode,
-  m: MaterialRow,
-): boolean {
-  if (isOwnMaterialId(m.id)) return true;
-  const cat = m.category ?? 'uncategorized';
-  if (elementMode === 'BuildingElementGround') {
-    if (GROUND_EXCLUDED_MATERIAL_CATEGORIES.has(cat)) return false;
-    return true;
-  }
-  if (elementMode === 'ThermalBridgeJunctionRegion') {
-    /** Like opaque for junction solids, but allow soils for explicit subgrade regions (still no carpet). */
-    if (cat === 'carpet') return false;
-    return true;
-  }
-  if (OPAQUE_EXCLUDED_MATERIAL_CATEGORIES.has(cat)) return false;
-  return true;
-}
-
-/**
- * What the trade calls a material that the library names another way, by its name: a workspace keeps its own copy of
- * the library. Only names for the same material: XPS is not EPS, so it finds nothing where the library has none.
- */
-const TRADE_NAMES: readonly (readonly [name: RegExp, words: string])[] = [
-  [/polyisocyanurate/i, 'PIR'],
-  [/polyurethane/i, 'PUR'],
-  [/expanded polystyrene/i, 'EPS'],
-  // Not "Dense Eps Slab Insulation (styrofoam)": Styrofoam is a brand of extruded polystyrene.
-  [/^eps\b/i, 'expanded polystyrene'],
-  [/^mineral (wool|fibre)\b/i, 'mineral wool rockwool stone wool'],
-  [/^glass-?(wool|fibre)/i, 'mineral wool glass wool fibreglass'],
-  [/plaster board/i, 'plasterboard'],
-];
-
-/** The assessor's own materials, apart from the library's: one can have the name of the material that it started from. */
-const OWN_SECTION = 'yours';
-
-type MaterialOption = { value: string; label: string; description: string; searchText: string };
-
-function materialOption(m: MaterialRow): MaterialOption {
-  return {
-    value: m.id,
-    label: m.name,
-    description: `λ ${m.lambda_W_mK} W/m·K${m.density_kg_m3 != null ? ` · ρ ${m.density_kg_m3} kg/m³` : ''}`,
-    searchText: TRADE_NAMES.flatMap(([name, words]) => (name.test(m.name) ? [words] : [])).join(' '),
-  };
-}
-
-/**
- * Sections for the material dropdown: category order from the library, filtered by element mode.
- * If the layer already references a bundled material that is excluded for this mode, it is shown
- * in a top section so the user can see the name and change away.
- */
-export function buildAssemblyMaterialPickerSections(
-  library: BundledAssemblyLibrary,
-  elementMode: AssemblyElementMode,
-  legacySolidMaterialId: string | undefined,
-): { title: string; options: MaterialOption[] }[] {
-  const order = library.materialCategories;
-  const labelById = new Map([...order.map((c) => [c.id, c.label] as const), [OWN_SECTION, 'Yours'] as const]);
-
-  const selectable = (m: MaterialRow) => materialSelectableInAssemblyCalculator(elementMode, m);
-
-  const byCat = new Map<string, MaterialRow[]>();
-  for (const m of library.materialsById.values()) {
-    if (!selectable(m)) continue;
-    const cid = isOwnMaterialId(m.id) ? OWN_SECTION : m.category ?? 'uncategorized';
-    if (!byCat.has(cid)) byCat.set(cid, []);
-    byCat.get(cid)!.push(m);
-  }
-
-  const seen = new Set<string>();
-  const sections: { title: string; options: MaterialOption[] }[] = [];
-
-  const legacy =
-    legacySolidMaterialId && library.materialsById.has(legacySolidMaterialId)
-      ? library.materialsById.get(legacySolidMaterialId)!
-      : undefined;
-  if (legacy && !selectable(legacy)) {
-    sections.push({
-      title: 'Current material (not in typical list for this element)',
-      options: [materialOption(legacy)],
-    });
-  }
-
-  for (const { id, label } of order) {
-    const mats = byCat.get(id);
-    if (!mats?.length) continue;
-    seen.add(id);
-    sections.push({
-      title: label,
-      options: [...mats].sort((a, b) => a.name.localeCompare(b.name)).map(materialOption),
-    });
-  }
-  for (const [cid, mats] of byCat) {
-    if (seen.has(cid)) continue;
-    sections.push({
-      title: labelById.get(cid) ?? cid.replace(/_/g, ' '),
-      options: [...mats].sort((a, b) => a.name.localeCompare(b.name)).map(materialOption),
-    });
-  }
-  return sections;
 }
 
 /** Authored party-wall facts stay in the document when another target hides a field. Labels are the editor's field labels (one owner); the target's schema states each range. */

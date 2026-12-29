@@ -1092,7 +1092,7 @@ const EXPECTED_RENDERED_ROWS: RenderedRowInventory = {
     'c_per_m | Constant c per metre | textbox | 0 | - | - | tip',
     'thermal_mass | Thermal mass | textbox | 0 | - | - | tip',
     'thermal_mass_per_m | Thermal mass per metre | textbox | 0 | - | - | tip',
-    'length | Length | textbox | 0 | - | - | tip',
+    'length | Length | textbox | 0 | - | - | no-tip',
     'frac_convective | Convective fraction | textbox | 0 | 1 | - | tip',
     'n | Exponent n | textbox | 0 | - | - | tip',
     'emitter_floor_area | Emitter floor area | textbox | 0 | - | - | tip',
@@ -1104,7 +1104,7 @@ const EXPECTED_RENDERED_ROWS: RenderedRowInventory = {
   'core/WetEmitter [radiator]': [
     'c_per_m | Constant c per metre | textbox | 0 | - | - | tip',
     'thermal_mass_per_m | Thermal mass per metre | textbox | 0 | - | - | tip',
-    'length | Length | textbox | 0 | - | - | tip',
+    'length | Length | textbox | 0 | - | - | no-tip',
     'frac_convective | Convective fraction | textbox | 0 | 1 | - | tip',
     'n | Exponent n | textbox | 0 | - | - | tip',
   ],
@@ -1147,8 +1147,8 @@ const EXPECTED_RENDERED_ROWS: RenderedRowInventory = {
   'core/ElectricBattery [every subtype]': [
     'battery_age | Battery age | textbox | 0 | - | - | tip',
     'grid_charging_possible | Grid charging possible | yesno | - | - | - | tip',
-    'maximum_charge_rate_one_way_trip | Maximum charge rate | textbox | 0 | - | - | tip',
-    'maximum_discharge_rate_one_way_trip | Maximum discharge rate | textbox | 0 | - | - | tip',
+    'maximum_charge_rate_one_way_trip | Maximum charge rate | textbox | 0 | - | - | no-tip',
+    'maximum_discharge_rate_one_way_trip | Maximum discharge rate | textbox | 0 | - | - | no-tip',
     'minimum_charge_rate_one_way_trip | Minimum charge rate | textbox | 0 | - | - | tip',
   ],
   'core/System:HeatSourceWet': [
@@ -1175,7 +1175,7 @@ const EXPECTED_RENDERED_ROWS: RenderedRowInventory = {
     'modulating_control | hp · Modulating control | yesno | - | - | - | tip',
     'power_crankcase_heater | hp · Crankcase heater power | textbox | 0 | - | - | tip',
     'power_heating_circ_pump | hp · Heating circuit pump power | textbox | 0 | - | - | tip',
-    'power_heating_warm_air_fan | hp · Warm air fan power | textbox | 0 | - | - | tip',
+    'power_heating_warm_air_fan | hp · Warm air fan power | textbox | 0 | - | - | no-tip',
     'power_max_backup | hp · Backup heater maximum power | textbox | 0 | - | - | tip',
     'power_off | hp · Power when off | textbox | 0 | - | - | tip',
     'power_source_circ_pump | hp · Source circuit pump power | textbox | 0 | - | - | tip',
@@ -1348,15 +1348,11 @@ const EXPECTED_RENDERED_ROWS: RenderedRowInventory = {
     'frac_convective | Convective fraction | textbox | - | - | - | tip',
   ],
   'fhs/MechanicalVentilation [-]': [
-    'design_zone_cooling_covered_by_mech_vent | Design cooling load met by the ventilation | textbox | - | - | - | tip',
-    'design_zone_heating_covered_by_mech_vent | Design heating load met by the ventilation | textbox | - | - | - | tip',
     'EnergySupply | Energy supply | textbox | - | - | - | tip',
     'design_outdoor_air_flow_rate | Design outdoor air flow rate | textbox | 0 | - | - | tip',
     'SFP_in_use_factor | SFP in-use factor | textbox | 1 | - | - | tip',
   ],
   'fhs/MechanicalVentilation [Exposed_floor Heated_basement Slab_edge_insulation Slab_no_edge_insulation Suspended_floor Unheated_basement ceiling door fancoil floor radiator roof ufh wall]': [
-    'design_zone_cooling_covered_by_mech_vent | Design cooling load met by the ventilation | textbox | - | - | - | tip',
-    'design_zone_heating_covered_by_mech_vent | Design heating load met by the ventilation | textbox | - | - | - | tip',
     'EnergySupply | Energy supply | textbox | - | - | - | tip',
     'design_outdoor_air_flow_rate | Design outdoor air flow rate | textbox | 0 | - | - | tip',
     'SFP_in_use_factor | SFP in-use factor | textbox | 1 | - | - | tip',
@@ -1374,9 +1370,9 @@ const EXPECTED_RENDERED_ROWS: RenderedRowInventory = {
     'inverter_type | Inverter type | select | - | - | - | tip',
   ],
   'fhs/ElectricBattery [every subtype]': [
-    'minimum_charge_rate_one_way_trip | Minimum charge rate | textbox | 0 | - | - | tip',
-    'maximum_charge_rate_one_way_trip | Maximum charge rate | textbox | 0 | - | - | tip',
-    'maximum_discharge_rate_one_way_trip | Maximum discharge rate | textbox | 0 | - | - | tip',
+    'minimum_charge_rate_one_way_trip | Minimum charge rate | textbox | 0 | - | - | no-tip',
+    'maximum_charge_rate_one_way_trip | Maximum charge rate | textbox | 0 | - | - | no-tip',
+    'maximum_discharge_rate_one_way_trip | Maximum discharge rate | textbox | 0 | - | - | no-tip',
   ],
   'fhs/System:HeatSourceWet': [
     'boiler_location | boiler · Boiler location | select | - | - | - | no-tip',
@@ -1391,14 +1387,14 @@ const EXPECTED_RENDERED_ROWS: RenderedRowInventory = {
     'is_heat_network | boiler · Heat network | yesno | - | - | - | tip',
     'modulation_load | boiler · Modulation load | textbox | 0.1 | 1 | - | tip',
     'rated_power | boiler · Rated power | textbox | 0 | - | - | tip',
-    'backup_ctrl_type | hp · Backup heater control | select | - | - | - | no-tip',
+    'backup_ctrl_type | hp · Backup heater control | select | - | - | - | tip',
     'EnergySupply | hp · Energy supply | textbox | - | - | - | tip',
     'is_heat_network | hp · Heat network | yesno | - | - | - | tip',
     'min_modulation_rate_20 | hp · Minimum modulation rate at 20 °C flow temperature | textbox | 0 | 1 | - | tip',
     'min_modulation_rate_35 | hp · Minimum modulation rate at 35 °C flow temperature | textbox | 0 | 1 | - | tip',
     'min_modulation_rate_55 | hp · Minimum modulation rate at 55 °C flow temperature | textbox | 0 | 1 | - | tip',
     'min_temp_diff_flow_return_for_hp_to_operate | hp · Minimum flow-return temperature difference | textbox | 0 | 50 | - | tip',
-    'modulating_control | hp · Modulating control | yesno | - | - | - | no-tip',
+    'modulating_control | hp · Modulating control | yesno | - | - | - | tip',
     'power_crankcase_heater | hp · Crankcase heater power | textbox | 0 | - | - | tip',
     'power_heating_circ_pump | hp · Heating circuit pump power | textbox | 0 | 1 | - | tip',
     'power_heating_warm_air_fan | hp · Warm air fan power | textbox | 0 | - | - | tip',
@@ -1410,8 +1406,8 @@ const EXPECTED_RENDERED_ROWS: RenderedRowInventory = {
     'source_type | hp · Source type | select | - | - | - | no-tip',
     'temp_lower_operating_limit | hp · Lowest operating temperature | textbox | -30 | 0 | - | tip',
     'temp_return_feed_max | hp · Highest return temperature | textbox | 4 | 80 | - | tip',
-    'time_constant_onoff_operation | hp · On/off time constant | textbox | 0 | - | - | no-tip',
-    'var_flow_temp_ctrl_during_test | hp · Variable flow temperature control in the test | yesno | - | - | - | no-tip',
+    'time_constant_onoff_operation | hp · On/off time constant | textbox | 0 | - | - | tip',
+    'var_flow_temp_ctrl_during_test | hp · Variable flow temperature control in the test | yesno | - | - | - | tip',
   ],
   'fhs/System:HotWaterSource': [
     // No heat source in the model: a plain text box with no picker (it once carried an empty
@@ -1456,7 +1452,7 @@ const EXPECTED_RENDERED_ROWS: RenderedRowInventory = {
     'design_flow_temp | Design flow temperature | textbox | 20 | 120 | - | tip',
     'ecodesign_control_class | Ecodesign control class | select | - | - | - | tip',
     'temp_diff_emit_dsgn | Design temperature drop | textbox | 0 | 70 | - | tip',
-    'variable_flow | Variable flow | yesno | - | - | - | no-tip',
+    'variable_flow | Variable flow | yesno | - | - | - | tip',
   ],
 };
 
@@ -1892,8 +1888,6 @@ describe('AdvancedFieldsEditor: direct-render characterization (R4.4)', () => {
       measured_air_flow_rate: 120,
     };
     const mvhrRows = [
-      row('design_zone_cooling_covered_by_mech_vent', 'Design cooling load met by the ventilation', TEXT(null)),
-      row('design_zone_heating_covered_by_mech_vent', 'Design heating load met by the ventilation', TEXT(null)),
       // An MVHR's supply is its own field: the converter fills the only electricity supply.
       row('EnergySupply', 'Energy Supply', TEXT(null)),
       row('design_outdoor_air_flow_rate', 'Design Outdoor Air Flow Rate', TEXT('0', '0')),
@@ -1993,8 +1987,6 @@ describe('AdvancedFieldsEditor: direct-render characterization (R4.4)', () => {
         },
       },
       [
-        row('design_zone_cooling_covered_by_mech_vent', 'Design cooling load met by the ventilation', TEXT(null)),
-        row('design_zone_heating_covered_by_mech_vent', 'Design heating load met by the ventilation', TEXT(null)),
         row('EnergySupply', 'Energy Supply', TEXT(null)),
         row('design_outdoor_air_flow_rate', 'Design Outdoor Air Flow Rate', TEXT('0', '0')),
         row('SFP_in_use_factor', 'SFP In-Use Factor', TEXT('1')),
@@ -2017,8 +2009,6 @@ describe('AdvancedFieldsEditor: direct-render characterization (R4.4)', () => {
         extraJson: { vent_type: 'Intermittent MEV', EnergySupply: 'mains elec', design_outdoor_air_flow_rate: 30 },
       },
       [
-        row('design_zone_cooling_covered_by_mech_vent', 'Design cooling load met by the ventilation', TEXT(null)),
-        row('design_zone_heating_covered_by_mech_vent', 'Design heating load met by the ventilation', TEXT(null)),
         row('EnergySupply', 'Energy Supply', TEXT(null)),
         row('design_outdoor_air_flow_rate', 'Design Outdoor Air Flow Rate', TEXT('0', '0')),
         row('SFP_in_use_factor', 'SFP In-Use Factor', TEXT('1')),

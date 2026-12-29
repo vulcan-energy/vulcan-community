@@ -7,7 +7,7 @@ import type { ThermalBridgeLinear } from '../types';
  * The version of the method that calculates the ψ of a junction. Raise it once for each release in which the same drawing gives another ψ, or in which
  * Vulcan makes another drawing of the same walls: a saved junction then needs a new solve, and a thermal bridge that has the ψ of an earlier version gets a warning.
  */
-export const JUNCTION_METHOD_VERSION = 3;
+export const JUNCTION_METHOD_VERSION = 4;
 
 type AdoptedSolve = { psi_w_per_m_k?: unknown; psi_allocation?: unknown; method_version?: unknown };
 

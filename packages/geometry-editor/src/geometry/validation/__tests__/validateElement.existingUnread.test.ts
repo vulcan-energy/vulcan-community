@@ -80,5 +80,5 @@ it('names the grade, not the hidden efficacy, for a guided light with grade G or
 });
 
 it('still names the efficacy for a detailed light', () => {
-  expect(lightingMessages({ type: 'Lighting', count: 4, power: 10, extra_json: {} } as Partial<Element>)).toContain('Enter an efficacy.');
+  expect(lightingMessages({ type: 'Lighting', count: 4, power: 10, extra_json: {} } as Partial<Element>)).toContain('Enter the efficacy.');
 });

@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { enterFieldMessage } from './schemaDescriptionOverrides';
+
 /** A field's allowed range. A limit is inclusive unless its `…Exclusive` flag is set. */
 export type Range = { min?: number; max?: number; minExclusive?: boolean; maxExclusive?: boolean; unit?: string };
 
@@ -32,18 +34,18 @@ export const atMostMessage = (key: string, limit: number): string =>
 export const rangeMessage = (label: string, range: Range): string => `${label} must be ${rangeWords(range)}.`;
 
 /**
- * What is wrong with a number the user enters, if anything: "Enter a capacity." when it is blank, else the range
+ * What is wrong with a number the user enters, if anything: "Enter the capacity." when it is blank, else the range
  * message when it is outside the range. The owner of the message for a blank or out-of-range number.
  */
 export function numberProblem(label: string, value: unknown, range: Range): string | undefined {
-  if (value === undefined || value === null || value === '') return `Enter ${/^[aeiou]/i.test(label) ? 'an' : 'a'} ${label.toLowerCase()}.`;
+  if (value === undefined || value === null || value === '') return `${enterFieldMessage(label)}.`;
   return typeof value === 'number' && inRange(value, range) ? undefined : rangeMessage(label, range);
 }
 
 const POSITIVE: Range = { min: 0, minExclusive: true };
 
 /**
- * The message for a number that must be above 0 and is not: "Enter a width." when it is blank, else "Width must be
+ * The message for a number that must be above 0 and is not: "Enter the width." when it is blank, else "Width must be
  * more than 0." A blank field never reads "cannot be 0" (UI_Conventions §5).
  */
 export const positiveMessage = (label: string, value: unknown): string =>

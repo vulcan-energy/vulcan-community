@@ -6,6 +6,7 @@
 //! the two cannot drift (DESIGN_PRINCIPLES 2). Each file's `about` says what it holds and who reads it.
 
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 fn table<T: serde::de::DeserializeOwned>(name: &str, text: &str) -> T {
@@ -17,16 +18,15 @@ fn table<T: serde::de::DeserializeOwned>(name: &str, text: &str) -> T {
 pub(crate) struct FabricValues {
     pub surface_coefficients: SurfaceCoefficients,
     pub low_emissivity_min_gap_m: f64,
-    pub insulation: InsulationLambda,
+    pub insulation_types: InsulationTypes,
     pub areal_heat_capacity: ArealHeatCapacityClasses,
     pub air_heat_capacity_wh_per_m3k: f64,
 }
 
-/// Conductivities, W/(m·K).
+/// The library ids of each insulating material of HEM:EPC.
 #[derive(Deserialize)]
-pub(crate) struct InsulationLambda {
-    pub lambda_below: f64,
-    pub beddings_max: f64,
+pub(crate) struct InsulationTypes {
+    pub library_ids: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Deserialize)]
