@@ -121,7 +121,7 @@ export const PANEL_HELP = {
   },
   overlay: {
     lead: 'Show a floor plan under the drawing.',
-    text: 'Select an image or PDF file, then move it and set its opacity. Draw over it to trace the plan.',
+    text: 'Select an image or PDF file, then calibrate it. Draw over it, or let Vulcan draw the walls, windows and doors of a floor from it.',
     guide: '/docs/build-geometry-section-guide#trace-a-floor-plan',
   },
   compass: {

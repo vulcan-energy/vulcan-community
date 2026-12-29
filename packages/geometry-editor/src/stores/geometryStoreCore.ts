@@ -1673,10 +1673,13 @@ export interface GeometryState extends
    * then reads the print the zone's inferred labels carry (`inference_wall_print`).
    */
   spaceInferenceWallPrintByZone: Record<string, string>;
-  /** `dryRun` returns what the sync would do and writes nothing. */
+  /**
+   * `dryRun` returns what the sync would do and writes nothing. `storeys` finds the spaces of those floors alone: the
+   * others keep theirs, and the walls are not recorded as read.
+   */
   syncInferredSpaceLabelsForZone: (
     zoneId: string,
-    opts?: { force?: boolean; dryRun?: boolean },
+    opts?: { force?: boolean; dryRun?: boolean; storeys?: readonly number[] },
   ) => {
     changed: boolean;
     previousCount: number;
@@ -5360,6 +5363,8 @@ const createGeometryState = (
     }
     const elements = state.elementIds.map((id) => state.elementsById[id]).filter(Boolean);
     const print = fingerprintInferenceWallSet(elements, zoneId, state.floors, 0.1);
+    const inScope = (storey: number) => !opts?.storeys || opts.storeys.includes(storey);
+    const recorded = opts?.storeys ? {} : { spaceInferenceWallPrintByZone: { ...state.spaceInferenceWallPrintByZone, [zoneId]: print } };
     const prevInZone = state.spaceLabelIds
       .map((id) => state.spaceLabelsById[id])
       .filter((l): l is SpaceLabel => !!l && l.zoneId === zoneId);
@@ -5372,7 +5377,7 @@ const createGeometryState = (
       .map((label) => label.extra_json?.inference_wall_print));
     const labelsPrint = inferredPrints.size === 1 ? [...inferredPrints][0] : undefined;
     const knownPrint = state.spaceInferenceWallPrintByZone[zoneId] ?? (typeof labelsPrint === 'string' ? labelsPrint : undefined);
-    if (!opts?.force && knownPrint === print) {
+    if (!opts?.force && !opts?.storeys && knownPrint === print) {
       return {
         changed: false,
         previousCount: prevInZone.length,
@@ -5387,15 +5392,10 @@ const createGeometryState = (
       zoneId,
       floors: state.floors,
       snapEpsilonM: 0.1,
-    });
+    }).filter((footprint) => inScope(footprint.wallZIndex));
 
     if (footprints.length === 0 && prevInZone.length > 0) {
-      write({
-        spaceInferenceWallPrintByZone: {
-          ...state.spaceInferenceWallPrintByZone,
-          [zoneId]: print,
-        },
-      });
+      write(recorded);
       return {
         changed: false,
         previousCount: prevInZone.length,
@@ -5405,8 +5405,9 @@ const createGeometryState = (
       };
     }
 
-    const inferredPrev = prevInZone.filter((label) => (label.source ?? label.extra_json?.space_label_source ?? 'inferred') === 'inferred');
-    const protectedPrev = prevInZone.filter((label) => (label.source ?? label.extra_json?.space_label_source ?? 'inferred') !== 'inferred');
+    const isInferred = (label: SpaceLabel) => inScope(label.storey) && (label.source ?? label.extra_json?.space_label_source ?? 'inferred') === 'inferred';
+    const inferredPrev = prevInZone.filter(isInferred);
+    const protectedPrev = prevInZone.filter((label) => !isInferred(label));
 
     const centroid2d = (ring: Array<{ x: number; y: number }>) => ({
       x: ring.reduce((sum, point) => sum + point.x, 0) / ring.length,
@@ -5428,16 +5429,12 @@ const createGeometryState = (
       zoneId,
       generateId,
       print,
+      protectedPrev,
     );
     const nextLabels = [...protectedPrev, ...nextInferredLabels];
 
     if (!opts?.force && labelsListContentEqual(prevInZone, nextLabels)) {
-      write({
-        spaceInferenceWallPrintByZone: {
-          ...state.spaceInferenceWallPrintByZone,
-          [zoneId]: print,
-        },
-      });
+      write(recorded);
       return {
         changed: false,
         previousCount: prevInZone.length,
@@ -5465,10 +5462,7 @@ const createGeometryState = (
     if (!opts?.dryRun) writeSpaceLabels({
       spaceLabelsById: nextById,
       spaceLabelIds,
-      spaceInferenceWallPrintByZone: {
-        ...state.spaceInferenceWallPrintByZone,
-        [zoneId]: print,
-      },
+      ...recorded,
     });
     return {
       changed: true,

@@ -62,6 +62,8 @@ export interface OverlayPanelProps {
   /** Gives the plan its scale on every floor that shows it (`useOverlay`). */
   applyOverlayScale: (scale: GuideOverlayScale) => Promise<void>;
   clearGuideOverlay: () => void;
+  /** "Draw F1 from plan" (`useDrawFromPlan`). */
+  drawFromPlan: { step: 'off' | 'box' | 'reading'; off: string | null; startBox: () => void; stop: () => void };
   /** Drop only the active floor's record so it falls back to inheritance. */
   resetGuideOverlayForActiveFloor?: () => void;
   /** The overlay file input, which the canvas keeps mounted (its empty canvas slot opens it too). */
@@ -98,6 +100,7 @@ export const OverlayPanel = memo<OverlayPanelProps>(function OverlayPanel({
   updateGuideOverlay,
   applyOverlayScale,
   clearGuideOverlay,
+  drawFromPlan,
   resetGuideOverlayForActiveFloor,
   overlayFileInputRef,
   onResetDrawingState,
@@ -123,6 +126,7 @@ export const OverlayPanel = memo<OverlayPanelProps>(function OverlayPanel({
   const inheritedFromBelow =
     inheritedFromFloor !== null && inheritedFromFloor < activeFloorZ;
   const activeFloorLabel = fhsFloorCodeForCanvasFloor(activeFloorZ);
+  const drawOff = drawFromPlan.off;
   const lowerFloorLabel = lowerFloorWithRecord !== null ? fhsFloorCodeForCanvasFloor(lowerFloorWithRecord) : '';
   const inheritedFromFloorLabel =
     inheritedFromFloor !== null ? fhsFloorCodeForCanvasFloor(inheritedFromFloor) : '';
@@ -246,6 +250,7 @@ export const OverlayPanel = memo<OverlayPanelProps>(function OverlayPanel({
                 disabled={!guideOverlay}
                 onClick={() => {
                   if (!guideOverlay) return;
+                  drawFromPlan.stop();
                   if (!overlayMoveMode) {
                     setOverlayCalibrateMode(false);
                     overlayCalFirstRef.current = null;
@@ -347,6 +352,7 @@ export const OverlayPanel = memo<OverlayPanelProps>(function OverlayPanel({
               disabled={!guideOverlay}
               onClick={() => {
                 if (!guideOverlay) return;
+                drawFromPlan.stop();
 
                 if (overlayCalibrateMode) {
                   setOverlayCalibrateMode(false);
@@ -374,10 +380,37 @@ export const OverlayPanel = memo<OverlayPanelProps>(function OverlayPanel({
               {overlayCalibrateMode ? 'Cancel' : (guideOverlay?.calibration ? 'Recalibrate' : 'Calibrate')}
             </button>
           </Tooltip>
+
+          {!overlayCalibrateMode && (
+            <>
+              <span className="overlay-divider" />
+              <Tooltip tier="hint" text={drawFromPlan.step !== 'off' ? 'Stop drawing from the plan'
+                : drawOff ?? 'Drag a box round one floor on the plan. Vulcan draws its walls, windows and doors.'}>
+                <button type="button"
+                  className={`draw-button ${drawFromPlan.step !== 'off' ? 'active' : drawOff ? '' : 'overlay-primary-button'}`}
+                  aria-disabled={drawFromPlan.step === 'off' && drawOff !== null}
+                  onClick={() => {
+                    if (drawFromPlan.step !== 'off') { drawFromPlan.stop(); return; }
+                    if (drawOff) return;
+                    setOverlayMoveMode(false);
+                    onResetDrawingState();
+                    drawFromPlan.startBox();
+                  }}
+                >
+                  {drawFromPlan.step === 'off' ? `Draw ${activeFloorLabel} from plan` : 'Cancel'}
+                </button>
+              </Tooltip>
+              {drawFromPlan.step !== 'off' && (
+                <span className="overlay-status" role="status">
+                  {drawFromPlan.step === 'box' ? `Drag a box round ${activeFloorLabel} on the plan…` : 'Reading the plan…'}
+                </span>
+              )}
+            </>
+          )}
         </>
       )}
 
-      {planCornersProblem && !overlayMoveMode && !overlayCalibrateMode && (
+      {planCornersProblem && !overlayMoveMode && !overlayCalibrateMode && drawFromPlan.step === 'off' && (
         <>
           <span className="overlay-divider" />
           <span className="overlay-status">{PLAN_CORNERS_PROBLEM[planCornersProblem]}</span>

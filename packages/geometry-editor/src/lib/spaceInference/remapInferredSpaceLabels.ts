@@ -64,10 +64,17 @@ const MIN_AREA_RATIO_FOR_MATCH = 0.06;
  */
 const MIN_AREA_RATIO_FOR_STRONG_MATCH = 0.26;
 
+/** Where the outline turns: another wall that ends on a side adds a point there, and the room is the same. */
+const cornersOf = (ring: PlanarPoint2[]) => ring
+  .filter((point, i) => Math.abs(signedShoelaceArea2([ring[(i + ring.length - 1) % ring.length], point, ring[(i + 1) % ring.length]])) > 1e-6)
+  .map(({ x, y }) => `${x.toFixed(6)},${y.toFixed(6)}`).sort().join('|');
+
 function matchScore(label: SpaceLabel, fp: InferredSpaceFootprint): { score: number; strong: boolean } {
   const Lring = labelFootprintRing(label);
   const aF = fp.areaM2;
   if (!Lring || aF < 1e-8) return { score: 0, strong: false };
+  // The same room: the average of an L-shaped hall's corners can be outside it, so the tests below are not for it.
+  if (cornersOf(Lring) === cornersOf(fp.ring)) return { score: 102, strong: true };
   const aL = polygonAreaAbs(Lring);
   if (aL < 1e-8) return { score: 0, strong: false };
   const ratio = Math.min(aL, aF) / Math.max(aL, aF);
@@ -94,6 +101,8 @@ export function remapZoneSpaceLabelsFromInference(
   zoneId: string,
   newId: () => string,
   wallFingerprint?: string,
+  /** The zone's labels that stay as they are: a new name is not one of theirs. */
+  keptInZone: SpaceLabel[] = [],
 ): RemapInferenceResult {
   const pairs: Scored[] = [];
   for (let fi = 0; fi < footprints.length; fi++) {
@@ -134,7 +143,7 @@ export function remapZoneSpaceLabelsFromInference(
     let name = p.label.name;
     let _nameAutoSync: boolean | undefined = p.label._nameAutoSync;
     if (!strong && wasAutoName) {
-      name = generateDefaultSpaceLabelName(room_type, built.filter((x) => x.zoneId === zoneId), p.label.id);
+      name = generateDefaultSpaceLabelName(room_type, [...keptInZone, ...built], p.label.id);
       _nameAutoSync = true;
     }
     const extra_json = { ...(p.label.extra_json ?? {}) };
@@ -166,10 +175,9 @@ export function remapZoneSpaceLabelsFromInference(
     const fp = footprints[fi];
     const id = newId();
     const coords = ringToSpaceCoords(fp.ring, fp.wallZIndex);
-    const inZone = built.filter((x) => x.zoneId === zoneId);
     built.push({
       id,
-      name: generateDefaultSpaceLabelName('', inZone, id),
+      name: generateDefaultSpaceLabelName('', [...keptInZone, ...built], id),
       zoneId,
       storey: fp.wallZIndex,
       room_type: '',

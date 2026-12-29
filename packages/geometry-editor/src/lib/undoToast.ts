@@ -19,9 +19,10 @@ export type ToastAction = Readonly<{ label: string; run: () => void }>;
 
 /**
  * More than a message: `link` follows the message ("Show them"); `actions` go before Undo, or, on a
- * question (`question`), are its answers, with Cancel; `error` shows the message as a failure.
+ * question (`question`), are its answers, with Cancel; `error` shows the message as a failure;
+ * `stays` keeps an offer's message until it is dismissed or replaced, or its step is undone or its model closed; a later step takes only its Undo.
  */
-export type ToastExtras = { link?: ToastAction; actions?: readonly ToastAction[]; question?: boolean; error?: boolean };
+export type ToastExtras = { link?: ToastAction; actions?: readonly ToastAction[]; question?: boolean; error?: boolean; stays?: boolean };
 
 /**
  * Where an offer shows: the canvas, in the editor's place under the Elements panel (`UndoToast`
@@ -112,10 +113,11 @@ export const askInToast = (message: string, answers: readonly ToastAction[], opt
 export function undoOfferedChange(options?: { keepOutside?: boolean }): boolean {
   const toast = current;
   if (!toast?.store) return false;
-  publish(null);
+  if (!toast.stays) publish(null);
   // An edit still inside the capture window becomes its own step first, so it is never undone here.
   toast.store.getState().saveToHistory('auto');
   if (!isOfferedStep(headStep(toast.store.getState()), toast.step)) return false;
+  if (toast.stays) publish(null);
   toast.store.getState().undo();
   if (!options?.keepOutside) toast.undone?.();
   return true;

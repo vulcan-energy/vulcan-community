@@ -89,6 +89,7 @@ import {
   DETAILS_PANEL_DEFAULT_H,
 } from '../hooks/usePanelLayout';
 import { useOverlay } from '../hooks/useOverlay';
+import { useDrawFromPlan } from '../hooks/useDrawFromPlan';
 import './GeometryCanvas.css';
 import {
   buildGeometrySnapCache,
@@ -248,6 +249,7 @@ import {
   type GeometryCanvasViewport,
 } from './canvas/RemotePresenceLayer';
 import { OverlayPanel } from './canvas/OverlayPanel';
+import { PlanBoxLayer } from './canvas/PlanBoxLayer';
 import { OverlayPdfImportModal } from './canvas/OverlayPdfImportModal';
 import { showsEmptyCanvasGuidance } from '../lib/emptyCanvas';
 import { DrawToolbar, type CanvasViewMode } from './canvas/DrawToolbar';
@@ -3333,11 +3335,10 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     const updateSize = () => {
       if (containerRef.current) {
         const rect = containerRef.current.getBoundingClientRect();
-        // Fill the container exactly; parent will control viewport size
-        setStageSize({
-          width: Math.max(0, rect.width),
-          height: Math.max(0, rect.height)
-        });
+        // Fill the container exactly; parent will control viewport size. A canvas with no size on screen keeps its
+        // last one: Konva draws a translucent shape through a buffer of the stage's size times the pixel ratio
+        // (0.25 at 25% zoom), and the browser throws on an empty buffer.
+        if (rect.width >= 4 && rect.height >= 4) setStageSize({ width: rect.width, height: rect.height });
         setSafeTop(getOverlaySafeTopPx());
       }
     };
@@ -3521,6 +3522,14 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     uploadOverlayEvidence,
     onBeforeEnterCalibrateMode: resetDrawing,
   });
+  const drawFromPlan = useDrawFromPlan({
+    store: geometryStore, workspaceResourcePort, guideOverlay, planSource, overlayImg, floorZ: currentFloorZ,
+    onDrawn: useCallback((middle: { x: number; y: number }) => {
+      const at = worldToCanvas(middle, scale, { x: 0, y: 0 }, canvasCenter);
+      setPanOffsetAsUser({ x: canvasCenter.x - at.x, y: canvasCenter.y - at.y });
+    }, [canvasCenter, scale, setPanOffsetAsUser]),
+  });
+  const boxingPlan = drawFromPlan.step !== 'off';
   // A host's start guidance shows only on an empty canvas: no element, no zone, no floor plan on any floor.
   const canvasEmpty = showsEmptyCanvasGuidance({
     elementIds, zones, guideOverlayByFloor,
@@ -3531,7 +3540,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     viewMode,
   });
   const canvasPreviewBlocked = showAutoTbPreview || showShortcuts || zoneDeleteModal.isOpen ||
-    overlayPdfImportState.isOpen || overlayMoveMode || overlayCalibrateMode;
+    overlayPdfImportState.isOpen || overlayMoveMode || overlayCalibrateMode || boxingPlan;
   const tbPreview = useAutoThermalBridgePreview({
     enabled: drawElementType === 'ThermalBridgeLinear',
     blocked: canvasPreviewBlocked,
@@ -3677,6 +3686,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     && !isCanvasPanning
     && !overlayMoveMode
     && !overlayCalibrateMode
+    && !boxingPlan
     && !spaceLabellerOpen
     && !showAutoTbPreview
     && !showShortcuts
@@ -3899,7 +3909,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     const onPointerDown = (e: PointerEvent) => {
       const t = e.target;
       if (!(t instanceof Node)) return;
-      if (overlayMoveMode || overlayCalibrateMode || overlayUnscaled) return;
+      if (overlayMoveMode || overlayCalibrateMode || boxingPlan || overlayUnscaled) return;
       if (drawToolbarRef.current?.contains(t)) return;
       if (overlayGuidePanelRef.current?.contains(t)) return;
       setShowOverlayPanel(false);
@@ -3911,6 +3921,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     setShowOverlayPanel,
     overlayMoveMode,
     overlayCalibrateMode,
+    boxingPlan,
     overlayUnscaled,
   ]);
 
@@ -3999,7 +4010,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     currentFloorZ,
     floors,
     overlayMoveMode,
-    overlayCalibrateMode,
+    overlayCalibrateMode: overlayCalibrateMode || boxingPlan,
     orthogonalRoomStart,
     orthogonalRoomEnd,
     setOrthogonalRoomStart,
@@ -5754,7 +5765,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     setSelectedCanvasDecoration(null);
 
     // When overlay Move/Calibrate mode is enabled, block element selection to avoid accidental geometry edits.
-    if (overlayMoveMode || overlayCalibrateMode) return;
+    if (overlayMoveMode || overlayCalibrateMode || boxingPlan) return;
 
     // Close overlap badge menu if open
     setOverlapBadgeMenu(null);
@@ -5794,7 +5805,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
       setSelection(getSelectionForElementId(interactionOwnerId, elementsById));
     }
 
-  }, [setSelection, setOverlapBadgeMenu, elementsById, findElementByName, currentFloorZ, floors, selectedElementIds, setSelectedElementIds, clearElementSelection, overlayMoveMode, overlayCalibrateMode, setSelectedCanvasDecoration]);
+  }, [setSelection, setOverlapBadgeMenu, elementsById, findElementByName, currentFloorZ, floors, selectedElementIds, setSelectedElementIds, clearElementSelection, overlayMoveMode, overlayCalibrateMode, boxingPlan, setSelectedCanvasDecoration]);
 
   // RAF-throttled stage mousemove wrapper (defined after both handlers to ensure init order)
   const latestMouseEventRef = useRef<Konva.KonvaEventObject<MouseEvent> | null>(null);
@@ -6018,7 +6029,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
     }
     if (planPreviewActive) return;
     // While overlay Move/Calibrate is active, do not let stage clicks clear selection or place geometry.
-    if (overlayMoveMode || overlayCalibrateMode) return;
+    if (overlayMoveMode || overlayCalibrateMode || boxingPlan) return;
     // If a marquee selection just completed, skip clearing selection on this click
     if (marqueeJustCompletedRef.current) {
       marqueeJustCompletedRef.current = false;
@@ -9216,6 +9227,18 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
             </Layer>
           )}
 
+          {boxingPlan && guideOverlay?.pxPerM && overlayImg && (
+            <PlanBoxLayer
+              overlay={guideOverlay}
+              pxPerM={guideOverlay.pxPerM}
+              size={overlayImg}
+              reading={drawFromPlan.step === 'reading'}
+              view={{ scale, panOffset, canvasCenter }}
+              pointerOf={getStageViewportPointer}
+              onBox={drawFromPlan.readBox}
+            />
+          )}
+
           {/* Overlay calibrate hit-layer: capture two clicks on the overlay image to compute pxPerM */}
           {overlayCalibrateMode && guideOverlay?.path && overlayImg && (
             <Layer listening={true}>
@@ -10364,6 +10387,7 @@ const GeometryCanvasInner: React.FC<GeometryCanvasProps> = ({
             updateGuideOverlay={updateGuideOverlay}
             applyOverlayScale={applyOverlayScale}
             clearGuideOverlay={clearGuideOverlay}
+            drawFromPlan={drawFromPlan}
             resetGuideOverlayForActiveFloor={resetGuideOverlayForActiveFloor}
             overlayFileInputRef={overlayFileInputRef}
             onResetDrawingState={resetDrawing}

@@ -61,11 +61,11 @@ export function UndoToast({ kind = 'canvas', inEditor = false, style, children }
     hold();
     // A notice lists what opening the model changed: it stays until dismissed or replaced.
     // Only for the offer still current: a blur from a gone offer's Undo times nothing.
-    if (mine && mine.step !== null && currentUndoToast() === mine) timer.current = setTimeout(dismissUndoToast, SHOWN_MS);
+    if (mine && mine.step !== null && !mine.stays && currentUndoToast() === mine) timer.current = setTimeout(dismissUndoToast, SHOWN_MS);
   };
   // Each offer has its own time, even if focus left with the last one's Undo.
   useEffect(() => {
-    if (!mine || mine.step === null) return;
+    if (!mine || mine.step === null || mine.stays) return;
     timer.current = setTimeout(dismissUndoToast, SHOWN_MS);
     return () => {
       if (timer.current !== null) clearTimeout(timer.current);
@@ -73,7 +73,9 @@ export function UndoToast({ kind = 'canvas', inEditor = false, style, children }
     };
   }, [mine]);
   // A later step makes the offer stale.
-  const live = forKind && (forKind.step === null || isOfferedStep(head, forKind.step)) ? forKind : null;
+  const offered = !!forKind?.step && isOfferedStep(head, forKind.step);
+  const done = useGeometryStore((state) => !!forKind?.stays && !!forKind.step && state.history.slice(0, state.historyIndex + 1).some((entry) => isOfferedStep(entry, forKind.step!)));
+  const live = forKind && (forKind.step === null || (forKind.stays ? done : offered)) ? forKind : null;
   const shown = here ? live : null;
   const [openedId, setOpenedId] = useState<number | null>(null);
   // Escape on its button dismisses it, and goes no further: the editor and the selection stay.
@@ -106,25 +108,20 @@ export function UndoToast({ kind = 'canvas', inEditor = false, style, children }
         {shown.message}
         {shown.link ? <>{' '}<button type="button" className="field-source-note__link undo-toast-link" onClick={() => shown.link!.run()}>{shown.link.label}</button></> : null}
       </span>}
-      {shown.step === null
-        ? (
-          <span className="undo-toast-actions">
-            {actions}
-            <button type="button" className="btn btn-ghost btn-sm" onClick={dismissUndoToast} onKeyDown={onKeyDown}>{shown.question ? 'Cancel' : 'Dismiss'}</button>
-          </span>
-        )
-        : (
-          <span className="undo-toast-actions">
-            {children}
-            {actions}
-            <Tooltip tier="hint" text="Undo (Ctrl/Cmd+Z)">
-              <button type="button" className="btn btn-ghost btn-sm" aria-keyshortcuts="Control+Z Meta+Z" onClick={() => undoOfferedChange()} onKeyDown={onKeyDown}>Undo</button>
-            </Tooltip>
-          </span>
-        )}
+      <span className="undo-toast-actions">
+        {offered ? children : null}
+        {actions}
+        {offered ? (
+          <Tooltip tier="hint" text="Undo (Ctrl/Cmd+Z)">
+            <button type="button" className="btn btn-ghost btn-sm" aria-keyshortcuts="Control+Z Meta+Z" onClick={() => undoOfferedChange()} onKeyDown={onKeyDown}>Undo</button>
+          </Tooltip>
+        ) : null}
+        {shown.step === null || shown.stays
+          ? <button type="button" className="btn btn-ghost btn-sm" onClick={dismissUndoToast} onKeyDown={onKeyDown}>{shown.question ? 'Cancel' : 'Dismiss'}</button> : null}
+      </span>
     </>
   ) : null;
-  const marks = shown ? { [shown.step === null ? 'data-notice-toast' : 'data-undo-toast']: '' } : {};
+  const marks = shown ? { [offered ? 'data-undo-toast' : 'data-notice-toast']: '' } : {};
   const holds = { onPointerEnter: hold, onPointerLeave: release, onFocus: hold, onBlur: release };
   if (kind === 'fabric') {
     return <output className={shown ? 'undo-toast-region apply-line' : 'undo-toast-region'} {...marks} {...holds}>{content}</output>;

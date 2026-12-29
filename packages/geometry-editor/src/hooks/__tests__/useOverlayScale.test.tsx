@@ -27,6 +27,8 @@ vi.mock('../../lib/overlayPdfImport', () => ({
 }));
 
 import { OverlayPanel } from '../../components/canvas/OverlayPanel';
+import { isFloorDrawn } from '../../lib/planReader/drawPlan';
+import { drawFromPlanOff } from '../useDrawFromPlan';
 import { createGeometryStore } from '../../stores/geometryStore';
 import { useOverlay } from '../useOverlay';
 
@@ -51,6 +53,8 @@ const workspaceResourcePort = {
 };
 const VIEW = { scale: 1, panOffset: { x: 0, y: 0 }, canvasCenter: { x: 0, y: 0 }, stageSize: { width: 1000, height: 800 } };
 
+const startBox = vi.fn();
+
 /** The hook, the panel and the store, wired as GeometryCanvas wires them. */
 function Harness() {
   const state = useStore(store);
@@ -70,6 +74,7 @@ function Harness() {
       guideOverlay={state.guideOverlay} guideOverlaySource={current.planSource}
       guideOverlayByFloor={state.guideOverlayByFloor} currentFloorZ={state.currentFloorZ}
       updateGuideOverlay={state.updateGuideOverlay} clearGuideOverlay={state.clearGuideOverlay}
+      drawFromPlan={{ step: 'off', off: drawFromPlanOff(state.guideOverlay, true, isFloorDrawn(state.elementsById, state.currentFloorZ), state.currentFloorZ), startBox, stop: noop }}
       overlayFileInputRef={fileInput} onResetDrawingState={noop} setPanOffset={noop} {...VIEW}
     />
   );
@@ -346,4 +351,18 @@ it('Calibrate stays open until every floor has the new scale', async () => {
   await calibrate(300, '6');
   stop();
   expect(states[0]).toEqual([true, 50]);
+});
+
+it('Draw F1 from plan waits for the scale, and is off where the floor is drawn', async () => {
+  const button = () => screen.getByRole('button', { name: /^Draw F\d from plan$/ });
+  await importFile('plan A', 1);
+  act(() => { fireEvent.keyDown(window, { key: 'Escape' }); });
+  expect(button()).toHaveAttribute('aria-disabled', 'true');
+  fireEvent.click(button());
+  expect(startBox).not.toHaveBeenCalled();
+  act(() => { store.getState().updateGuideOverlay({ pxPerM: 100 }); });
+  fireEvent.click(button());
+  expect(startBox).toHaveBeenCalledOnce();
+  act(() => { store.getState().addElement({ type: 'BuildingElementOpaque', name: 'W', zoneId: 'z', pitch: 90, coordinates: [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }] } as never); });
+  expect(button()).toHaveAttribute('aria-disabled', 'true');
 });

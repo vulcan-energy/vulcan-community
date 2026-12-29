@@ -66,6 +66,19 @@ describe('remapZoneSpaceLabelsFromInference', () => {
     expect(roomTypesCleared).toBe(1);
   });
 
+  it('an L-shaped hall keeps its type when a new wall ends on its side', () => {
+    idSeq = 0;
+    const hall = [{ x: 0, y: 0 }, { x: 8, y: 0 }, { x: 8, y: 1 }, { x: 1, y: 1 }, { x: 1, y: 6 }, { x: 0, y: 6 }];
+    const prev: SpaceLabel[] = [{
+      id: 'hall', name: 'Hall', zoneId: ZONE, storey: 0, room_type: 'hall',
+      coordinates: hall.map((p) => ({ ...p, z: 0 })), _nameAutoSync: true,
+    }];
+    const ring = [...hall.slice(0, 3), { x: 5, y: 1 }, ...hall.slice(3)];
+    const { labels, roomTypesCleared } = remapZoneSpaceLabelsFromInference(prev, [{ wallZIndex: 0, ring, areaM2: 13 }], ZONE, nid);
+    expect(labels).toMatchObject([{ id: 'hall', room_type: 'hall' }]);
+    expect(roomTypesCleared).toBe(0);
+  });
+
   it('strong match preserves room_type when footprint moves slightly', () => {
     idSeq = 0;
     const prev: SpaceLabel[] = [

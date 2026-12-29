@@ -22,6 +22,8 @@ const WRITERS = [
   { writer: 'open fix of an opening past its wall', file: 'lib/openingsOnHostWallOnOpen.ts', writes: /parent_element: target\.wall\.name/, checks: /getHostSplit\(e\)\?\.piece !== 'strip' && !getHemieBundle\(e\)/ },
   // Copy storey writes through the store's Duplicate, which refuses what a part wall cannot take; the behaviour: `geometryStore.storeys.test.ts`.
   { writer: 'Copy storey', file: 'stores/geometryStoreCore.ts', writes: /get\(\)\.duplicateElements\(sourceIds/, checks: /partDuplicateRefusal\(ids, state\.elementsById/ },
+  // A floor plan's openings go only in the outside walls that the same step has just drawn, which are no part's.
+  { writer: 'Draw from plan', file: 'lib/planReader/drawPlan.ts', writes: /parent_element: host\.name/, checks: /const host = drawn\(wallIds\[i\]\);\s+if \(wall\.party \|\|/ },
 ] as const;
 
 /** The calls that set an opening's host. A new file that makes one must join `WRITERS`. */

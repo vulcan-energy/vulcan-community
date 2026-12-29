@@ -74,6 +74,41 @@ export const readOverlayPdfPlan = async (file: File, pageNumber: number) => {
   }
 };
 
+/** The part `from` of a page (in the overlay picture's pixels) drawn afresh `width` pixels wide on `context`, and the words that it shows, at their middles on it. */
+export const drawOverlayPdfPart = async (file: File, pageNumber: number, from: { x: number; y: number; width: number }, context: CanvasRenderingContext2D) => {
+  const { pdf } = await openOverlayPdfDocument(file);
+  try {
+    const page = await pdf.getPage(pageNumber);
+    const zoom = context.canvas.width / from.width;
+    const viewport = page.getViewport({ scale: OVERLAY_PDF_SCALE * zoom, offsetX: -from.x * zoom, offsetY: -from.y * zoom });
+    // 0 is AnnotationMode.DISABLE: a reviewer's marks are not the plan.
+    await page.render({ canvas: context.canvas, canvasContext: context, viewport, annotationMode: 0 }).promise;
+    const { items } = await page.getTextContent();
+    return items.flatMap((item) => {
+      if (!('str' in item) || !item.str.trim()) return [];
+      const [a, b, c, d, e, f] = item.transform as number[];
+      const size = Math.hypot(a, b) || 1;
+      /** The picture's point a `share` of the way along the word, at the middle of its letters or on its base line. */
+      const along = (share: number, up = 0) => viewport.convertToViewportPoint(e + a * share * item.width / size + c * up, f + b * share * item.width / size + d * up);
+      // A page can hold text that it does not show, such as another plan's under this one. A word that shows has ink all along it.
+      const isPrinted = [0.1, 0.3, 0.5, 0.7, 0.9].every((share) => {
+        const [x, y] = along(share, 0.35);
+        const side = Math.max(2, Math.round(size * viewport.scale));
+        const { data } = context.getImageData(Math.round(x - side / 2), Math.round(y - side / 2), side, side);
+        return [0, 1, 2].some((channel) => {
+          let [least, most] = [255, 0];
+          for (let i = 0; i < data.length; i += 4) if (data[i + 3]) [least, most] = [Math.min(least, data[i + channel]), Math.max(most, data[i + channel])];
+          return most - least > 50;
+        });
+      });
+      const [x, y] = along(0.5);
+      return isPrinted ? [{ text: item.str, x, y }] : [];
+    });
+  } finally {
+    await pdf.destroy();
+  }
+};
+
 /** The corners of a page's lines at the overlay's scale, found in a worker that `signal` stops. */
 export const findOverlayPlanCorners = (lines: PlanLines, pxPerM: number, signal: AbortSignal) => new Promise<PlanCorners>((resolve, reject) => {
   signal.throwIfAborted();
