@@ -18,11 +18,9 @@
  * - **M** — Mass concentrated **inside** (mid-construction): both internal and external
  *   insulation (main mass near the centre), or equivalent.
  *
- * Insulation is detected as `category === 'insulation'` or λ &lt; 0.05 W/(m·K). “Heavy” uses
- * `materials.json` categories plus gypsum plasterboard / plaster-dab ids (see below). Where two heavy leaves sandwich
- * insulation but one is much thinner (typical EWI rainscreen vs load-bearing leaf), the thinner
- * side is down-weighted so **I** / **E** can be distinguished from **IE** (HEM-TP-07 notes that
- * some builds still need assessor judgement).
+ * TP-07 gives the classes in words, with no limit for a "main mass component". Vulcan's own limit: the layers on one
+ * side of the insulation are one when their heat capacity is more than the lightest areal heat capacity class, which is
+ * "light board or plastic" in TP-07 (`README_THERMAL_PROPERTIES.md` of the assembly library).
  */
 
 import fabricValues from '../../../../crates/vulcan-model-transform/src/fabric_values.json';
@@ -86,142 +84,55 @@ export function fhsMassDistributionFromSuggestion(code: MassDistributionClassSug
   return FHS_MASS_DISTRIBUTION_CLASS_BY_CODE[code];
 }
 
-/** Categories whose materials are treated as thermally heavy for this heuristic. */
-const HEAVY_CATEGORIES = new Set([
-  'brick_block',
-  'concrete',
-  'screeds_renders',
-  'tiles',
-  'gravels_beddings',
-]);
+/** Layers up to this heat capacity have negligible mass, J/(m²·K). */
+const NEGLIGIBLE_J_M2K = fabricValues.areal_heat_capacity.surface[0]!;
 
-/** When both sides of the insulation band have heavy layers, classify as I or E if one flank is below this fraction of the other (thickness sum). */
-const HEAVY_SIDE_ASYMMETRY = 0.35;
-
-/** Whether a λ is that of insulation in a library category: `fabric_values.json`, which the converter reads too. */
-const isInsulationLambda = (lambda: number, category: string | undefined): boolean =>
+/** Whether a λ is that of insulation in a library category: `fabric_values.json`. */
+export const isInsulationLambda = (lambda: number, category: string | undefined): boolean =>
   lambda > 0 && (lambda < fabricValues.insulation.lambda_below || (category === 'gravels_beddings' && lambda <= fabricValues.insulation.beddings_max));
 
-/**
- * The library id and category that say what a material is. An own material is what it started from while both λ, or
- * neither, are those of insulation in its category; otherwise its own values alone say what it is.
- * The converter has the same rule (`material_kind` in `hemie_layers.rs`).
- */
-export function materialKind({ id, category, base, lambda_W_mK }: Pick<MaterialRow, 'id' | 'category' | 'base' | 'lambda_W_mK'>): { id: string; category?: string } {
-  if (!base) return { id, category };
-  return isInsulationLambda(base.lambda_W_mK, category) === isInsulationLambda(lambda_W_mK, category) ? { id: base.id, category } : { id };
+const INSULATION_TYPES = [...Object.keys(fabricValues.insulation_types.library_ids), 'Other'];
+export const NOT_INSULATION = 'Not an insulation';
+
+/** What an own material with this λ can be, of which the assessor states one: nothing to state above that of insulation boards. */
+export const insulationChoices = (lambda: number): string[] =>
+  isInsulationLambda(lambda, undefined) ? INSULATION_TYPES : isInsulationLambda(lambda, 'gravels_beddings') ? [...INSULATION_TYPES, NOT_INSULATION] : [];
+
+/** The type of insulation of a library material that is one. */
+export const insulationTypeOf = (id: string): string =>
+  Object.entries<string[]>(fabricValues.insulation_types.library_ids).find(([, ids]) => ids.includes(id))?.[0] ?? 'Other';
+
+/** Whether a material is insulation: it states a type, or its λ is that of one. */
+export const isInsulation = (mat: MaterialRow | undefined): boolean =>
+  !!mat && (mat.insulation !== undefined || isInsulationLambda(mat.lambda_W_mK, mat.category));
+
+/** A material's heat capacity, J/(m³·K), as `volumetric_heat_capacity` in `assembly_u_value.rs`; undefined where it states none. */
+function volumetricHeatCapacity(mat: MaterialRow | undefined): number | undefined {
+  if (mat?.volumetric_heat_capacity_MJ_m3K) return mat.volumetric_heat_capacity_MJ_m3K * 1e6;
+  return mat?.density_kg_m3 && mat.specific_heat_J_kg_K ? mat.density_kg_m3 * mat.specific_heat_J_kg_K : undefined;
 }
 
-/** Gypsum plasterboard (incl. BR 443 catalogue ids) counts as thermally significant mass for TP-07. */
-function isHeavyGypsumPlasterboard(materialId: string): boolean {
-  const id = materialId.toLowerCase();
-  return id.includes('gypsum') || id.includes('plasterboard');
-}
-
-/** Plaster dabs layer — treated like dense lining for the mass heuristic. */
-function isHeavyPlasterDabs(materialId: string): boolean {
-  return materialId.toLowerCase().includes('plaster_dabs');
-}
-
-function isInsulation(mat: MaterialRow | undefined): boolean {
-  if (!mat) return false;
-  const { category } = materialKind(mat);
-  return category === 'insulation' || isInsulationLambda(mat.lambda_W_mK, category);
-}
-
-function isHeavy(mat: MaterialRow | undefined): boolean {
-  if (!mat || isInsulation(mat)) return false;
-  const { id, category: c = '' } = materialKind(mat);
-  if (HEAVY_CATEGORIES.has(c)) return true;
-  if (c === 'boards_sheets') return isHeavyGypsumPlasterboard(id);
-  if (c === 'plaster') return isHeavyPlasterDabs(id);
-  return false;
-}
-
-function heavyThicknessSum(
-  layers: AssemblyLayer[],
-  materialsById: Map<string, MaterialRow>,
-  pred: (i: number) => boolean,
-): number {
-  let s = 0;
-  for (let i = 0; i < layers.length; i++) {
-    if (!pred(i)) continue;
-    const L = layers[i];
-    if (L.kind !== 'solid') continue;
-    const m = materialsById.get(L.materialId);
-    if (!isHeavy(m)) continue;
-    s += L.thickness_m > 0 ? L.thickness_m : 0;
-  }
-  return s;
-}
-
-function heavyIndexBounds(
-  layers: AssemblyLayer[],
-  materialsById: Map<string, MaterialRow>,
-): { minH: number; maxH: number } | null {
-  let minH = Number.POSITIVE_INFINITY;
-  let maxH = Number.NEGATIVE_INFINITY;
-  for (let i = 0; i < layers.length; i++) {
-    const L = layers[i];
-    if (L.kind !== 'solid') continue;
-    const m = materialsById.get(L.materialId);
-    if (!isHeavy(m)) continue;
-    minH = Math.min(minH, i);
-    maxH = Math.max(maxH, i);
-  }
-  if (!Number.isFinite(minH)) return null;
-  return { minH, maxH };
-}
-
+/** The class of the layers; undefined where a layer beside the insulation has a heat capacity that is not known. */
 export function suggestMassDistributionClass(
   layers: AssemblyLayer[],
   materialsById: Map<string, MaterialRow>,
-): MassDistributionClassSuggestion {
-  const insulationIndices: number[] = [];
-  for (let i = 0; i < layers.length; i++) {
-    const L = layers[i];
-    if (L.kind === 'solid') {
-      const m = materialsById.get(L.materialId);
-      if (isInsulation(m)) insulationIndices.push(i);
-    }
+): MassDistributionClassSuggestion | undefined {
+  const solids = layers.flatMap((layer) => (layer.kind === 'solid' ? [{ ...layer, material: materialsById.get(layer.materialId) }] : []));
+  const insulation = solids.map(({ material }) => isInsulation(material));
+  const [first, last] = [insulation.indexOf(true), insulation.lastIndexOf(true)];
+  if (first < 0) return 'D';
+
+  let [inside, between, outside] = [0, 0, 0];
+  for (const [i, { material, thickness_m }] of solids.entries()) {
+    if (insulation[i]) continue;
+    const capacity = volumetricHeatCapacity(material);
+    if (capacity === undefined) return undefined;
+    if (i < first) inside += capacity * thickness_m;
+    else if (i > last) outside += capacity * thickness_m;
+    else between += capacity * thickness_m;
   }
-
-  if (insulationIndices.length === 0) return 'D';
-
-  const firstIns = Math.min(...insulationIndices);
-  const lastIns = Math.max(...insulationIndices);
-  const minIns = firstIns;
-  const maxIns = lastIns;
-
-  const bounds = heavyIndexBounds(layers, materialsById);
-
-  let heavyInside = false;
-  let heavyOutside = false;
-  for (let i = 0; i < layers.length; i++) {
-    const L = layers[i];
-    if (L.kind !== 'solid') continue;
-    const m = materialsById.get(L.materialId);
-    if (!isHeavy(m)) continue;
-    if (i < firstIns) heavyInside = true;
-    if (i > lastIns) heavyOutside = true;
-  }
-
-  // M: insulation on both sides of the heavy core (mass concentrated mid-construction).
-  if (bounds) {
-    const { minH, maxH } = bounds;
-    if (minIns < minH && maxIns > maxH) return 'M';
-  }
-
-  const wi = heavyThicknessSum(layers, materialsById, (i) => i < firstIns);
-  const wo = heavyThicknessSum(layers, materialsById, (i) => i > lastIns);
-
-  if (heavyInside && heavyOutside) {
-    const maxW = Math.max(wi, wo, 1e-9);
-    if (wo / maxW < HEAVY_SIDE_ASYMMETRY) return 'I';
-    if (wi / maxW < HEAVY_SIDE_ASYMMETRY) return 'E';
-    return 'IE';
-  }
-  if (heavyInside) return 'I';
-  if (heavyOutside) return 'E';
-  return 'D';
+  const [massInside, massBetween, massOutside] = [inside, between, outside].map((capacity) => capacity > NEGLIGIBLE_J_M2K);
+  if (massInside) return massOutside ? 'IE' : 'I';
+  if (massOutside) return 'E';
+  return massBetween ? 'M' : 'D';
 }

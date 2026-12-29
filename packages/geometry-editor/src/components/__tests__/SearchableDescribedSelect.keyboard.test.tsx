@@ -86,4 +86,17 @@ describe('SearchableDescribedSelect keyboard', () => {
     expect(onChange).toHaveBeenCalledWith('england');
     expect(trigger).toHaveFocus();
   });
+
+  it('Escape closes the list and does not reach the window behind it', () => {
+    const { trigger } = setup();
+    const behind = vi.fn();
+    document.addEventListener('keydown', behind);
+    fireEvent.click(trigger);
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Escape' });
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(behind).not.toHaveBeenCalled();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(behind).toHaveBeenCalledTimes(1);
+    document.removeEventListener('keydown', behind);
+  });
 });

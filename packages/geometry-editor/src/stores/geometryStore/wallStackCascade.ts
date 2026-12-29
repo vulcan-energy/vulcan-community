@@ -3,7 +3,7 @@
 
 import type { Element, Floor } from '../../geometry/types';
 import { floorZoneUnavailable } from '../../lib/converterFloorZone';
-import { getHemieBundle } from '../../lib/hemieBundles';
+import { getHemieBundle, getHostSplit } from '../../lib/hemieBundles';
 import { showNotice } from '../../lib/undoToast';
 import { cascadeWallChangeIfAny, floorZoneFollowPatches, leftByFloorZoneFollow } from '../../lib/zoneDerivation';
 import { standOnWallsBelow, wallsOnWallsBelow } from '../../lib/wallBelow';
@@ -35,21 +35,12 @@ export function placingRoof<T>(draw: (place: (bundleId: string) => void, settle:
   }
 }
 
-let movingWhole = false;
-
-/** Runs `move`, which writes a move of the whole building element by element: its walls keep their heights. */
-export function moveWholeBuilding(move: () => void): void {
-  movingWhole = true;
-  try {
-    move();
-  } finally {
-    movingWhole = false;
-  }
-}
+/** A roof is part drawn (`placingRoof`): its walls and storeys are not yet as they will stand, so nothing is drawn from them. */
+export const roofPartDrawn = (): boolean => placed?.held === true;
 
 /**
- * What every element change does to the walls and storeys, once per commit (add, edit, delete,
- * a storey copied or removed, a room in the roof fitted):
+ * What every element change does to the walls and storeys, once per commit (add, edit, delete, move,
+ * turn, mirror, a storey copied or removed, a room in the roof fitted):
  * 1. a storey whose walls the user changed moves what stands on it (`cascadeWallChangeIfAny`);
  *    elements new in the change were drawn on that stack, so they keep their place. A roof part
  *    the change draws (one with a member new in it: its kept members too) is left out here: the
@@ -58,8 +49,8 @@ export function moveWholeBuilding(move: () => void): void {
  *    by any new member, which holds while a draw or refit is its own commit: a wall edit refits
  *    its roofs in a follow-up commit (`followFittedRoofsOnEdits`), so no wall change here goes
  *    unmeasured;
- * 2. a storey that a storey or a room in the roof comes over, or leaves, keeps its ceiling height
- *    (`floorZoneFollowPatches`): its walls take or lose the floor zone;
+ * 2. a wall that a storey or a room in the roof comes over, or leaves, keeps its clear height
+ *    (`floorZoneFollowPatches`): it takes or loses the floor zone;
  * 3. that change moves everything above, new elements too (a fitted roof sits on the walls as
  *    they stood), but a lower extension's roof on its own walls, with what is on it, stays
  *    (`leftByFloorZoneFollow`). A roof part the change draws moves from the stack it was drawn
@@ -83,7 +74,6 @@ export function applyWallStackCascade(
   quiet = false,
   moved: Iterable<string> = [],
 ): boolean {
-  if (movingWhole) return true;
   if (placed?.held) {
     placed.before ??= prevElementsById;
     return true;
@@ -127,7 +117,13 @@ export function applyWallStackCascade(
     && (roofOf(el) === placed.bundleId || onPlaced.has((el.extra_json?.dormer_bundle as { host_element_name?: string } | undefined)?.host_element_name ?? ''));
   const drawnRoof = (el: Element) => drawnBundles.has(roofOf(el) ?? '');
   const notDrawn = (elements: Element[]) => (drawnBundles.size ? elements.filter((el) => !drawnRoof(el)) : elements);
-  for (const { elementId, patch } of cascadeWallChangeIfAny(prevFloors, notDrawn(before), notDrawn(Object.values(nextElementsById)), nextFloors)) {
+  // The elements now, where they stood: a wall that only moves on its storey gives it no height and takes none from it.
+  // A wall a bay or conservatory splits has the height of its new place, so it is read there.
+  const onOldPlan = () => Object.values(nextElementsById).map((el) => {
+    const was = prevElementsById[el.id]?.coordinates;
+    return !was || was === el.coordinates || drawnRoof(el) || Boolean(getHostSplit(el)) !== Boolean(getHostSplit(prevElementsById[el.id]!)) || Math.floor(was[0]?.z ?? 0) !== Math.floor(el.coordinates[0]?.z ?? 0) ? el : { ...el, coordinates: was } as Element;
+  });
+  for (const { elementId, patch } of cascadeWallChangeIfAny(prevFloors, notDrawn(before), notDrawn(onOldPlan()), nextFloors)) {
     if (!isPlaced(nextElementsById[elementId]!)) bump(elementId, patch, true);
   }
   const onWallsBelow = () => {
@@ -142,14 +138,16 @@ export function applyWallStackCascade(
     return true;
   };
   if (follow.patches.length === 0) return onWallsBelow();
-  const drawn = Object.values(nextElementsById);
+  // From the plan as it was to the plan as it is: the way out and the way back read the same two states.
+  const drawn = onOldPlan();
   for (const { elementId, patch } of follow.patches) bump(elementId, patch, false);
   const followed = Object.values(nextElementsById);
-  const stays = leftByFloorZoneFollow(new Set(follow.patches.map((p) => p.elementId)), followed, before);
   const moves = [
     ...cascadeWallChangeIfAny(nextFloors, drawn, followed, nextFloors).filter(({ elementId }) => !drawnBundles.size || drawnRoof(nextElementsById[elementId]!)),
     ...(drawnBundles.size ? cascadeWallChangeIfAny(nextFloors, notDrawn(drawn), notDrawn(followed), nextFloors) : []),
   ];
+  const to = new Map(moves.map(({ elementId, patch }) => [elementId, patch.base_height ?? (patch as { _base_height?: number })._base_height]));
+  const stays = leftByFloorZoneFollow(new Set(follow.patches.map((p) => p.elementId)), followed, before, to);
   for (const { elementId, patch } of moves) {
     if (!stays.has(elementId) && !isPlaced(nextElementsById[elementId]!)) bump(elementId, patch, false);
   }

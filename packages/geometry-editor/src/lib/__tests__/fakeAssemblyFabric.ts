@@ -21,7 +21,8 @@ function sum(layers: Row[], errors: string[]): { r: number; each: number[]; area
     if (layer.kind === 'cavity') return num(layer, 'fixedResistance_m2K_W') ?? 0.18;
     const d = num(layer, 'thickness_m') ?? 0;
     const lambda = num(layer, 'lambda_W_mK');
-    if (!lambda) errors.push(`Layer ${i + 1}: its material has no conductivity.`);
+    if (!layer.materialId) errors.push(`Layer ${i + 1}: choose a material.`);
+    else if (!lambda) errors.push(`Layer ${i + 1}: its material has no conductivity.`);
     const rho = num(layer, 'density_kg_m3');
     const c = num(layer, 'specific_heat_J_kg_K');
     areal = areal !== null && rho !== undefined && c !== undefined ? areal + d * rho * c : null;
@@ -40,6 +41,7 @@ export const fakeAssemblyFabric: AssemblyFabricCalculator = (json, elementType, 
   if (suspended && voidIndex < 0) errors.push('Suspended floors need one well ventilated cavity to mark the underfloor void.');
   if (suspended && layers.filter(wellVentilated).length > 1) errors.push('Only one ventilated underfloor void is supported in a suspended-floor assembly.');
   const above = voidIndex >= 0 ? layers.slice(0, voidIndex) : layers;
+  if (layers[0]?.kind === 'cavity' && !suspended) errors.push('The innermost layer cannot be a cavity — put a solid leaf against the heated space first.');
   const main = sum(above, errors);
   const below = suspended && voidIndex >= 0 ? sum(layers.slice(voidIndex + 1), errors).r : 0;
   if (errors.length) return JSON.stringify({ errors });

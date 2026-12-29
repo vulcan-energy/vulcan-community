@@ -8,7 +8,8 @@ import { DraftSafeNumberInput } from './DraftSafeNumberInput';
 import { LayerEndRow, LayerRow, LayerRowName, LayerRows } from './LayerRow';
 import { layerNumberInputStyle } from './layerRowStyle';
 import { StandardDropdown } from './StandardDropdown';
-import { StandardInput } from './StandardInput';
+import { MaterialSelect } from './MaterialSelect';
+import { onMaterialSwap } from '../lib/ownMaterialChange';
 import { SearchableDescribedSelect, type SearchableDescribedOption } from './SearchableDescribedSelect';
 import { CompactSegmentedControl } from './WindowDetailControls';
 import { AssemblyLibraryPicker } from './AssemblyLibraryPicker';
@@ -16,8 +17,11 @@ import { useKeyedState } from '../hooks/useKeyedState';
 import { useRowKeys } from '../hooks/useRowKeys';
 import './GlobalButtonSystem.css';
 import { moveLayerToGap } from '../lib/assemblyCalculator';
+import { floorLayer, insulates, isMembrane, withFloorLayer, type FloorSide } from '../lib/floorLayer';
+import { SourceNote } from './FieldSource';
 import {
   type AssemblyCavityVentilation,
+  cavityHeatFlowDirectionForPitch,
   isExplicitWellVentilatedCavity,
   resolveAssemblyHeatTransferContext,
 } from '../lib/assemblyCavityModel';
@@ -35,14 +39,13 @@ import {
   buildUserAssemblyExample,
   isOwnMaterialId,
   layersFromLibraryAssembly,
-  layerWithOwnMaterial,
   libraryElementTypeForMode,
   libraryWithOwnMaterials,
   ownMaterials,
   withLayerMaterialProperties,
+  withProperties,
 } from '../lib/assemblyUserLibrary';
 import { computeLayersApply, envelopeInputs, libraryRowFigure, OWN_LAYERS_ID } from '../lib/multiSelectAssemblyApply';
-import { buildAssemblyMaterialPickerSections } from '../lib/assemblyMaterialFabric';
 import type {
   AssemblyElementMode,
   AssemblyLayer,
@@ -72,12 +75,16 @@ export interface AssemblyLayersProps {
   elementPitchDeg: number;
   /** The element's layers (`vulcan_assembly_v1`, or the ones a typed value set aside). */
   appliedEnvelope?: VulcanAssemblyV1Envelope | null;
-  /** Each edit's patch, as it is made: the element's values follow the layers. */
-  onApply: (extraJsonPatch: Record<string, unknown>) => void;
+  /** Each edit's patch, as it is made: the element's values follow the layers. Null: the last layer is removed. */
+  onApply: (extraJsonPatch: Record<string, unknown> | null) => void;
   /** Host-owned access to the currently selected workspace. */
   workspaceResourcePort: GeometryWorkspaceResourcePort;
+  /** The open model's library: it follows a library update, which this component's own load does not. */
+  modelLibrary?: BundledAssemblyLibrary | null;
   /** The library as reloaded after a save, so the other pickers (Fabric tab, new elements) offer the saved row. */
   onLibrarySaved?: (library: BundledAssemblyLibrary) => void;
+  /** Keeps a material that the assessor adds, for the next wall and junction (`useKeepMaterial`). */
+  onAddMaterial: (material: MaterialRow) => void;
   /** Optional host-supplied recognised/manufacturer detail catalogue. */
   externalDetailCataloguePort?: ExternalDetailCataloguePort;
   /**
@@ -123,13 +130,13 @@ const AIR_GAPS: readonly { ventilation: AssemblyCavityVentilation; label: string
 ];
 const airGapLabel = (layer: AssemblyLayerCavity) =>
   AIR_GAPS.find((gap) => gap.ventilation === (layer.ventilation ?? 'unventilated'))!.label;
-const AIR_GAP_SECTION = {
+const AIR_GAP_SECTIONS = [{
   title: 'Air gaps',
   options: AIR_GAPS.map((gap): SearchableDescribedOption => ({ value: `${AIR_GAP_VALUE_PREFIX}${gap.ventilation}`, label: gap.label })),
-};
+}];
 
 /** A layer given another material: an air gap makes it a cavity, any other a solid layer, at the same thickness. */
-function layerWithMaterial(layer: AssemblyLayer, value: string): AssemblyLayer {
+function layerWithMaterial(layer: AssemblyLayer, value: string, material: MaterialRow | undefined): AssemblyLayer {
   const thicknessM = layer.kind === 'solid' ? layer.thickness_m : layer.gap_thickness_m ?? 0;
   if (value.startsWith(AIR_GAP_VALUE_PREFIX)) {
     const ventilation = value.slice(AIR_GAP_VALUE_PREFIX.length) as AssemblyCavityVentilation;
@@ -137,7 +144,9 @@ function layerWithMaterial(layer: AssemblyLayer, value: string): AssemblyLayer {
       ? { ...layer, ventilation }
       : { kind: 'cavity', ventilation, gap_thickness_m: thicknessM, surface_emissivity: 'high' };
   }
-  return layer.kind === 'solid' ? { ...layer, materialId: value } : { kind: 'solid', materialId: value, thickness_m: thicknessM };
+  const solid: AssemblyLayerSolid = layer.kind === 'solid' ? { ...layer, materialId: value } : { kind: 'solid', materialId: value, thickness_m: thicknessM };
+  // A material that was added now is not in the library of this render: the layer takes its values here.
+  return withProperties(solid, material);
 }
 
 type BridgeMode = RepeatingBridgeRow['definition']['mode'];
@@ -153,11 +162,12 @@ function positive(text: string): number | undefined {
  * and width. The bridge exists once its numbers are given. A number left blank (on leaving the
  * field) removes it; while a field is being typed in, a partial value changes nothing.
  */
-function RaftersOrStuds({ label, bridge, sections, defaultMaterialId, onChange }: {
+function RaftersOrStuds({ label, bridge, library, defaultMaterialId, onAddMaterial, onChange }: {
   label: string;
   bridge: RepeatingBridgeRow | undefined;
-  sections: React.ComponentProps<typeof SearchableDescribedSelect>['sections'];
+  library: BundledAssemblyLibrary;
   defaultMaterialId: string;
+  onAddMaterial: (material: MaterialRow) => void;
   onChange: (bridge: RepeatingBridgeRow | undefined) => void;
 }) {
   const definition = bridge?.definition;
@@ -166,6 +176,7 @@ function RaftersOrStuds({ label, bridge, sections, defaultMaterialId, onChange }
   const [pending, setPending] = useState<{ materialId: string; mode: BridgeMode; spacingMm?: number; widthMm?: number }>(
     { materialId: defaultMaterialId, mode: definition?.mode ?? 'framing_fraction' },
   );
+  useEffect(() => onMaterialSwap(setPending), []);
   const materialId = bridge?.bridgeMaterialId ?? pending.materialId;
   const mode = pending.mode;
   const spacingMm = definition?.mode === 'spacing_width' ? toMm(definition.spacing_m) : pending.spacingMm;
@@ -185,21 +196,18 @@ function RaftersOrStuds({ label, bridge, sections, defaultMaterialId, onChange }
   return (
     <div style={{ display: 'grid', gap: 6 }}>
       <div className="element-label">Rafters or studs</div>
-      <div style={{ display: 'grid', gridTemplateColumns: mode === 'framing_fraction' ? '1fr 1fr' : '1fr 1fr 1fr', gap: 8 }}>
-        <SearchableDescribedSelect
-          aria-label={`${label} rafters or studs material`}
-          value={materialId}
-          placeholder="Choose"
-          searchPlaceholder="Filter materials…"
-          minWidth="100%"
-          collapsibleSections
-          menuZIndex={pickerMenuZ}
-          sections={sections}
-          onChange={(bridgeMaterialId) => {
-            if (bridge) onChange({ ...bridge, bridgeMaterialId });
-            else setPending({ ...pending, materialId: bridgeMaterialId });
-          }}
-        />
+      <MaterialSelect
+        aria-label={`${label} rafters or studs material`}
+        use="layer"
+        library={library}
+        value={materialId}
+        onAdd={onAddMaterial}
+        onChange={(bridgeMaterialId, material) => {
+          if (bridge) onChange(withProperties({ ...bridge, bridgeMaterialId }, material));
+          else setPending({ ...pending, materialId: bridgeMaterialId });
+        }}
+      />
+      <div style={{ display: 'grid', gridTemplateColumns: mode === 'framing_fraction' ? '1fr' : '1fr 1fr', gap: 8 }}>
         {mode === 'framing_fraction' ? (
           <DraftSafeNumberInput
             aria-label={`${label} framing fraction`}
@@ -234,74 +242,6 @@ function RaftersOrStuds({ label, bridge, sections, defaultMaterialId, onChange }
         options={[{ value: 'framing_fraction', label: 'Fraction' }, { value: 'spacing_width', label: 'Spacing and width' }]}
         onChange={(next) => setPending({ ...pending, mode: next })}
       />
-    </div>
-  );
-}
-
-/** One value of an own material, stated on leaving the field. `read` gives undefined for text that it refuses: the text stays, with `refusal` under it. */
-function OwnMaterialField<T>({ row, material, label, unit, value, refusal, read, onChange }: {
-  row: string;
-  /** The id of the material: another one (Undo, a pick, a value of it that changed) ends the text. */
-  material: string;
-  label: string;
-  unit?: string;
-  value: string | number | undefined;
-  refusal: string;
-  read: (text: string) => { value: T } | undefined;
-  onChange: (value: T) => void;
-}) {
-  const [draft, setDraft] = useKeyedState<{ text: string; refused: boolean } | null>(material, null);
-  return (
-    <StandardInput type="text" inputMode={unit ? 'decimal' : undefined} label={label} aria-label={`${row} ${label.toLowerCase()}`} unit={unit}
-      variant="ghost" size="sm" value={draft?.text ?? value ?? ''} error={draft?.refused ? refusal : undefined}
-      onChange={(event) => setDraft({ text: event.target.value, refused: false })}
-      onBlur={() => {
-        if (!draft) return;
-        const next = read(draft.text.trim());
-        setDraft(next ? null : { ...draft, refused: true });
-        if (next && next.value !== value) onChange(next.value);
-      }} />
-  );
-}
-
-/** The most is above any building material, metals included. A λ of 40 for 0.04 is under it: a warning says so (`pushFarOutWarnings`). */
-const OWN_MATERIAL_NUMBERS = {
-  lambda_W_mK: { label: 'Thermal conductivity', noun: 'a thermal conductivity', unit: 'W/m·K', most: 500 },
-  density_kg_m3: { label: 'Density', noun: 'a density', unit: 'kg/m³', most: 20000 },
-  specific_heat_J_kg_K: { label: 'Specific heat capacity', noun: 'a specific heat capacity', unit: 'J/kg·K', most: 10000 },
-};
-
-/** The name and values of the assessor's own material. A blank density or specific heat is not known: the layers then give no heat capacity. */
-function OwnMaterialFields({ label, material, onChange }: { label: string; material: MaterialRow; onChange: (material: MaterialRow) => void }) {
-  return (
-    <div style={{ display: 'grid', gap: 8 }}>
-      <OwnMaterialField row={label} material={material.id} label="Material name" value={material.name} refusal="Enter a name for the material."
-        read={(text) => (text ? { value: text } : undefined)} onChange={(name) => onChange({ ...material, name })} />
-      <div style={{ display: 'grid', gap: 8, gridTemplateColumns: '1fr 1fr', alignItems: 'start' }}>
-        {(['lambda_W_mK', 'density_kg_m3', 'specific_heat_J_kg_K'] as const).map((property) => {
-          const { label: name, noun, unit, most } = OWN_MATERIAL_NUMBERS[property];
-          return (
-            <div key={property} style={property === 'lambda_W_mK' ? { gridColumn: '1 / -1' } : undefined}>
-              <OwnMaterialField<number | undefined> row={label} material={material.id} label={name} unit={unit} value={material[property]}
-                refusal={`Enter ${noun} above 0, up to ${most} ${unit}, with a point for decimals.`}
-                read={(text) => {
-                  const value = positive(text);
-                  if (value === undefined ? text !== '' || property === 'lambda_W_mK' : value > most) return undefined;
-                  return { value };
-                }}
-                onChange={(value) => onChange({
-                  ...material,
-                  // A density or a specific heat takes the place of a volumetric value.
-                  ...(property === 'lambda_W_mK' ? {} : { volumetric_heat_capacity_MJ_m3K: undefined }),
-                  [property]: value,
-                })} />
-            </div>
-          );
-        })}
-      </div>
-      {(material.density_kg_m3 === undefined || material.specific_heat_J_kg_K === undefined) && material.volumetric_heat_capacity_MJ_m3K === undefined && (
-        <div className="field-source-note" title="Enter the density and the specific heat capacity, or enter the element's heat capacity.">Enter both, or the element&apos;s heat capacity.</div>
-      )}
     </div>
   );
 }
@@ -373,7 +313,9 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
   appliedEnvelope = null,
   onApply,
   workspaceResourcePort,
+  modelLibrary,
   onLibrarySaved,
+  onAddMaterial,
   externalDetailCataloguePort,
   opaqueSubtype,
   groundFloorType = null,
@@ -383,7 +325,7 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
   const annexFieldId = useId();
   // The target takes areal heat capacity as a number or as a class on its own scale.
   // The rule follows the target alone, not the model settings, so the layers need no store.
-  const arealHeatCapacityInput = targetRules(useGeometrySchemaPort(), {}).arealHeatCapacity;
+  const { arealHeatCapacity: arealHeatCapacityInput, constructionBands } = targetRules(useGeometrySchemaPort(), {});
 
   const supportsExternalDetails = externalDetailCataloguePort !== undefined;
   const initialDraft = useMemo(() => {
@@ -416,9 +358,10 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
     supportsExternalDetails,
   }), [appliedEnvelope, supportsExternalDetails]);
 
-  const [workspaceLibrary, setLibrary] = useState<BundledAssemblyLibrary | null>(null);
+  const [loadedLibrary, setLibrary] = useState<BundledAssemblyLibrary | null>(null);
+  const workspaceLibrary = modelLibrary ?? loadedLibrary;
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [draft, setDraft] = useKeyedState<AssemblyDraft>(draftResetKey, {
+  const [draft, setDraft, changeDraftWithSource] = useKeyedState<AssemblyDraft>(draftResetKey, {
     layers: initialDraft.layers,
     externalDetailProfile: initialDraft.externalDetailProfile,
     annexFPrimaryCavityLayerIndex: initialDraft.primaryCavityLayerIndex,
@@ -428,8 +371,10 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
     annexPMm: initialDraft.precipitation,
     annexFTimesX: initialDraft.fTimesX,
   });
+  // The layers of the element get the new material too. A draft that is not complete stays: it is not on the element.
+  useEffect(() => onMaterialSwap(changeDraftWithSource), [changeDraftWithSource]);
   const { layers, externalDetailProfile, annexNf, annexChi, annexInvertedRoof, annexPMm, annexFTimesX } = draft;
-  const library = useMemo(() => workspaceLibrary && libraryWithOwnMaterials(workspaceLibrary, layers), [workspaceLibrary, layers]);
+  const library = useMemo(() => workspaceLibrary && libraryWithOwnMaterials(workspaceLibrary, ownMaterials(layers)), [workspaceLibrary, layers]);
   // Row keys by position: an applied edit that re-reads the layers as new objects keeps every row (`useRowKeys`).
   const layerRowKeys = useRowKeys(layers.length);
   const [layersEdited, setLayersEdited] = useKeyedState(draftResetKey, false);
@@ -479,16 +424,8 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
     [elementMode, opaqueSubtype],
   );
 
-  const materialSectionsByLayer = useMemo(() => {
-    if (!library) return [];
-    return layers.map((L) =>
-      buildAssemblyMaterialPickerSections(
-        library,
-        elementMode,
-        L.kind === 'solid' ? L.materialId : undefined,
-      ),
-    );
-  }, [library, elementMode, layers]);
+  /** A wall that thermal bridges are calculated from: an existing building takes them from the age band. */
+  const takesFloor = !constructionBands && libraryElementType === 'wall' && cavityHeatFlowDirectionForPitch(elementPitchDeg) === 'horizontal';
 
   const defaultBridgeMaterialId = useMemo(
     () => (library?.materialsById.has(DEFAULT_BRIDGE_MATERIAL_ID) ? DEFAULT_BRIDGE_MATERIAL_ID : ''),
@@ -500,11 +437,11 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
     return library.examples.filter((ex) => ex.elementType === libraryElementType);
   }, [library, libraryElementType]);
 
-  /** The library row these layers are, so the picker keeps its name until the layers change. */
+  /** The library row these layers are, so the picker keeps its name until the layers change. The floor's layer is not a part of it. */
   const chosenAssemblyId = useMemo(() => {
     if (!library) return '';
     // The stored layers carry their materials' properties; a library row's take the same ones.
-    const stamped = (rows: AssemblyLayer[]) => JSON.stringify(withLayerMaterialProperties(rows, library.materialsById));
+    const stamped = (rows: AssemblyLayer[]) => JSON.stringify(withFloorLayer(withLayerMaterialProperties(rows, library.materialsById), null));
     const current = stamped(layers);
     const row = libraryAssemblyOptions.find((ex) =>
       stamped(layersFromLibraryAssembly(ex, library.materialsById, library.cavityResistanceByType)) === current);
@@ -546,7 +483,7 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
    * Everything a draft of the layers gives: what the rows show, and the patch an edit applies
    * (null while the layers are incomplete).
    */
-  const computeAssembly = (draft: AssemblyDraft) => {
+  const computeAssembly = (draft: AssemblyDraft, keepsErrors = false) => {
     const {
       layers, externalDetailProfile, annexFPrimaryCavityLayerIndex,
       annexNf, annexChi, annexInvertedRoof, annexPMm, annexFTimesX,
@@ -559,6 +496,7 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
       ? computeLayersApply({
           layers,
           library,
+          keepsErrors,
           elementMode,
           pitchDeg: elementPitchDeg,
           assemblyId: OWN_LAYERS_ID,
@@ -580,10 +518,9 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
       ? [] : seriesR;
     const assemblyApplyErrors = applied?.errors ?? [];
     const showApplyErrors = assemblyApplyErrors.length > 0 && (layersEdited || initialDraft.fromSaved);
-    const patch = applied?.patch ?? null;
     return {
       useSuspendedGroundVoidSplit, layerSeriesR, annexFPrimaryCavityResolved,
-      assemblyApplyErrors, showApplyErrors, stackValidForApply: patch !== null, patch,
+      assemblyApplyErrors, showApplyErrors, stackValidForApply: !!applied?.fabric, patch: applied?.patch,
     };
   };
   const {
@@ -591,19 +528,20 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
     assemblyApplyErrors, showApplyErrors, stackValidForApply,
   } = computeAssembly(draft);
 
-  /** An edit: the draft changes, and applies to the element at once when the layers are complete. */
-  const edit = (changes: Partial<AssemblyDraft>) => {
+  /** An edit: the draft changes, and applies to the element at once when the layers are complete. A layer that the assessor removes always goes: it does not come back. */
+  const edit = (changes: Partial<AssemblyDraft>, isRemoval = false) => {
     setSaveMessage(null);
     const next = { ...draft, ...changes };
     setDraft(next);
-    const { patch } = computeAssembly(next);
-    if (patch) onApply(patch);
+    const { patch, stackValidForApply: isWhole } = computeAssembly(next, isRemoval);
+    if (isRemoval && !next.layers.length) onApply(null);
+    else if (patch && (isWhole || isRemoval)) onApply(patch);
   };
-  const setLayers = (next: AssemblyLayer[] | ((previous: AssemblyLayer[]) => AssemblyLayer[])) => {
+  const setLayers = (next: AssemblyLayer[] | ((previous: AssemblyLayer[]) => AssemblyLayer[]), isRemoval = false) => {
     setLayersEdited(true);
     const changed = typeof next === 'function' ? next(draft.layers) : next;
     // A layer given another material takes that one's values at once: it keeps none of an own material's.
-    edit({ layers: library ? withLayerMaterialProperties(changed, library.materialsById) : changed });
+    edit({ layers: library ? withLayerMaterialProperties(changed, library.materialsById) : changed }, isRemoval);
   };
   const setExternalDetailProfile = (externalDetailProfile: ExternalDetailProfileLink | null) => edit({ externalDetailProfile });
   const setAnnexNf = (annexNf: number) => edit({ annexNf });
@@ -647,48 +585,51 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
     setOpenRow(at);
   };
   const endRow = (label: 'Inside' | 'Outside', at: number) => <LayerEndRow label={label} onAdd={() => addLayer(at)} />;
-  /**
-   * The open row's conductivity and the sum that gives its R ("λ 1.05 W/m·K · R = 0.2 m ÷ 1.05 =
-   * 0.19"); only λ when the row's R is not that sum (studs, or no R shown).
-   */
-  const layerLambda = (layer: AssemblyLayer): number | undefined => {
-    if (layer.kind !== 'solid') return undefined;
-    const lambda = library?.materialsById.get(layer.materialId)?.lambda_W_mK;
-    return typeof lambda === 'number' && lambda > 0 ? lambda : undefined;
+  const conductivityLine = (layer: AssemblyLayer) => {
+    const lambda = layer.kind === 'solid' ? library?.materialsById.get(layer.materialId)?.lambda_W_mK : undefined;
+    return lambda ? <div className="field-source-note" data-layer-conductivity>{`λ ${short(lambda)} W/m·K`}</div> : null;
   };
-  /** "R = 0.2 m ÷ 1.05 = 0.19": only for a plain layer (studs combine their R otherwise). */
-  const rSum = (layer: AssemblyLayer, r: number | undefined): string | null => {
-    const lambda = layerLambda(layer);
-    if (layer.kind !== 'solid' || lambda === undefined || layer.repeatingBridges?.length || r === undefined
-      || Math.abs(r - layer.thickness_m / lambda) >= 0.005) return null;
-    return `R = ${short(layer.thickness_m)} m ÷ ${short(lambda)} = ${r.toFixed(2)}`;
-  };
-  const conductivityLine = (layer: AssemblyLayer, r: number | undefined) => {
-    const lambda = layerLambda(layer);
-    if (lambda === undefined) return null;
-    const sum = rSum(layer, r);
-    return <div className="field-source-note" data-layer-conductivity>{`λ ${short(lambda)} W/m·K${sum ? ` · ${sum}` : ''}`}</div>;
-  };
-  /** An own material shows its fields; another is the start of one: its values stay until they are changed. */
-  const materialEditor = (layer: AssemblyLayerSolid, label: string, setLayer: (next: AssemblyLayer) => void) => {
-    if (!layer.materialId) return <div className="field-source-note">Not listed? Pick the nearest and edit it.</div>;
-    const material = library?.materialsById.get(layer.materialId);
-    if (!material) return null;
-    const setMaterial = (next: MaterialRow) => setLayer(layerWithOwnMaterial(layer, next));
-    return isOwnMaterialId(material.id)
-      ? <OwnMaterialFields label={label} material={material} onChange={setMaterial} />
-      : <div><button type="button" className="field-source-note__link" onClick={() => setMaterial(material)}>Edit material</button></div>;
+  /** An own material with no density or no specific heat: the layers then give no heat capacity. */
+  const massNote = (layer: AssemblyLayer) => {
+    const material = layer.kind === 'solid' && isOwnMaterialId(layer.materialId) ? library?.materialsById.get(layer.materialId) : undefined;
+    if (!material || material.volumetric_heat_capacity_MJ_m3K !== undefined
+      || (material.density_kg_m3 !== undefined && material.specific_heat_J_kg_K !== undefined)) return null;
+    return (
+      <div className="field-source-note" title="Click Edit beside the material, and enter its density and specific heat capacity. Or enter the element's heat capacity.">
+        Density or specific heat missing: click Edit.
+      </div>
+    );
   };
   const layerName = (layer: AssemblyLayer): string => {
     if (layer.kind === 'cavity') return airGapLabel(layer);
     const material = library?.materialsById.get(layer.materialId);
-    return material?.shortName || material?.name || layer.materialId || 'Choose a material';
+    return material?.shortName || material?.name || (layer.materialId ? 'Material not in your library' : 'Choose a material');
+  };
+  /** The layer that the floor rests on: a wall's, and of a party wall also that of the other home. */
+  const floorLayers = library ? withLayerMaterialProperties(layers, library.materialsById) : layers;
+  const hasOtherHome = elementMode === 'BuildingElementPartyWall' || elementMode === 'BuildingElementAdjacentConditionedSpace';
+  const next = floorLayer(floorLayers, 'far');
+  const floorLine = (side: FloorSide) => {
+    if (!takesFloor || !stackValidForApply) return null;
+    const carrier = floorLayer(floorLayers, side);
+    const options = resolveAssemblyHeatTransferContext(floorLayers, elementPitchDeg).effectiveLayers.flatMap((layer, i) => (isMembrane(layer) ? [] : [{ value: String(i), label: `${layerName(layer)} ${toMm(layer.kind === 'solid' ? layer.thickness_m : layer.gap_thickness_m ?? 0)} mm` }]));
+    return (
+      <StandardDropdown line size="sm" variant="ghost"
+        label={<Tooltip tier="field" label={side === 'near' ? 'Floor rests on' : 'Next door, floor rests on'}
+          text="The layer that holds up the floors and the roof: the masonry, or the outermost layer between the studs of a frame." />}
+        placeholder="Not stated"
+        value={carrier ? String(carrier.at) : ''}
+        labelExtra={!carrier ? <SourceNote>Frame: the outermost layer between the studs</SourceNote> : carrier.isOnly ? <SourceNote>the only layer that can</SourceNote> : undefined}
+        // Two leaves can have one name.
+        options={options.map(({ value, label }) => ({ value, label: options.filter((o) => o.label === label).length > 1 ? `${label}, layer ${Number(value) + 1}` : label }))}
+        onChange={(value) => setLayers(withFloorLayer(layers, Number(value), side))} />
+    );
   };
 
   return (
     // A go-to lands here once the layers show, not on the space they load into.
     <div data-assembly-layers data-field-key={library ? 'vulcan_assembly_v1' : undefined} style={{ color: 'var(--text-primary)' }}>
-          {loadError && (
+          {loadError && !workspaceLibrary && (
             <div style={{ color: 'var(--error-text)', marginBottom: 10, fontSize: 13 }}>{loadError}</div>
           )}
 
@@ -752,7 +693,7 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
             </div>
           )}
 
-          {!(hideEmptyRows && layers.length === 0) && <div style={{ marginBottom: 12 }}>
+          {!(hideEmptyRows && layers.length === 0) && <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 6, marginBottom: 12 }}>
           <LayerRows>
           {endRow('Inside', 0)}
           {layers.map((layer, idx) => {
@@ -762,14 +703,17 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
               const rect = e.currentTarget.getBoundingClientRect();
               return e.clientY < rect.top + rect.height / 2 ? idx : idx + 1;
             };
-            const setLayer = (next: AssemblyLayer) => setLayers(withLayerAt(layers, idx, next));
+            const setLayer = (next: AssemblyLayer) => {
+              const [given] = library ? withLayerMaterialProperties([next], library.materialsById) : [next];
+              // Insulation in place of masonry, or masonry in place of insulation, is not what the floor was said to rest on.
+              setLayers(withLayerAt(layers, idx, insulates(given!) === insulates(floorLayers[idx]!) ? next : withFloorLayer([next], null)[0]!));
+            };
             return (
             <LayerRow
               key={layerRowKeys.keys[idx]}
               label={label}
               active={openRow === idx}
               r={layerSeriesR[idx]}
-              rTitle={(() => { const sum = rSum(layer, layerSeriesR[idx]); return sum ? `${sum} m²·K/W` : undefined; })()}
               drag={{
                 dragging: dragLayerIdx === idx,
                 index: idx,
@@ -819,8 +763,8 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
               }}
               details={openRow === idx && library ? (
                 <div style={{ display: 'grid', gap: 10, margin: '6px 0 6px' }}>
-                  {conductivityLine(layer, layerSeriesR[idx])}
-                  {layer.kind === 'solid' && materialEditor(layer, label, setLayer)}
+                  {conductivityLine(layer)}
+                  {massNote(layer)}
                   {layer.kind === 'cavity' && (
                     <div style={{ display: 'grid', gap: 8, gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))' }}>
                       <StandardDropdown
@@ -871,7 +815,6 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
                   )}
                   {layer.kind === 'solid' && (layer.repeatingBridges?.length || bridgesRow === idx) && (() => {
                     const bridges = layer.repeatingBridges ?? [];
-                    const sections = buildAssemblyMaterialPickerSections(library, elementMode, undefined);
                     const setBridge = (bidx: number, bridge: RepeatingBridgeRow | undefined) => {
                       const next = bridge
                         ? (bridges.length ? bridges.map((b, j) => (j === bidx ? bridge : b)) : [bridge])
@@ -882,8 +825,8 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
                     };
                     return (bridges.length ? bridges : [undefined]).map((bridge, bidx) => (
                       // The first is keyed by place, not by its bridge: a bridge made or removed mid-typing keeps the field and its focus.
-                      <RaftersOrStuds key={bidx === 0 ? 'first' : bridge!.id} label={label} bridge={bridge} sections={sections}
-                        defaultMaterialId={defaultBridgeMaterialId} onChange={(next) => setBridge(bidx, next)} />
+                      <RaftersOrStuds key={bidx === 0 ? 'first' : bridge!.id} label={label} bridge={bridge} library={library}
+                        defaultMaterialId={defaultBridgeMaterialId} onAddMaterial={onAddMaterial} onChange={(next) => setBridge(bidx, next)} />
                     ));
                   })()}
                   <div>
@@ -893,7 +836,7 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
                       style={assemblyFieldActionStyle}
                       onClick={() => {
                         layerRowKeys.removed(idx);
-                        setLayers(layers.filter((_, i) => i !== idx));
+                        setLayers(layers.filter((_, i) => i !== idx), true);
                         setOpenRow(null);
                       }}
                     >
@@ -910,18 +853,16 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
                     onClick={() => setOpenRow(null)}>▴</button>
                 </Tooltip>
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <SearchableDescribedSelect
+                  <MaterialSelect
                     aria-label={`${label} material`}
+                    use="layer"
+                    library={library}
                     value={layer.kind === 'cavity' ? `${AIR_GAP_VALUE_PREFIX}${layer.ventilation ?? 'unventilated'}` : layer.materialId}
-                    placeholder="Choose a material"
-                    searchPlaceholder="Filter materials…"
-                    minWidth="100%"
                     triggerVariant="standard"
                     triggerSize="sm"
-                    collapsibleSections
-                    menuZIndex={pickerMenuZ}
-                    sections={[AIR_GAP_SECTION, ...(materialSectionsByLayer[idx] ?? [])]}
-                    onChange={(value) => setLayer(layerWithMaterial(layer, value))}
+                    otherSections={AIR_GAP_SECTIONS}
+                    onAdd={onAddMaterial}
+                    onChange={(value, material) => setLayer(layerWithMaterial(layer, value, material))}
                   />
                 </div>
               </> : (
@@ -934,6 +875,9 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
 
           {endRow('Outside', layers.length)}
           </LayerRows>
+          {floorLine('near')}
+          {/* One line where both floors rest on the one layer that can. */}
+          {hasOtherHome && !(next?.isOnly && next.at === floorLayer(floorLayers)?.at) && floorLine('far')}
           </div>}
 
           {moreSlot && createPortal(
@@ -953,7 +897,7 @@ export const AssemblyLayers: React.FC<AssemblyLayersProps> = ({
                           }} style={fullWidthNumberStyle} />
                       </label>
                       <label htmlFor={`${annexFieldId}-chi`} style={{ display: 'grid', gap: 4, fontSize: 12 }}>
-                        <span title="Thermal loss characteristic per fastener (ISO 6946 symbol χ)">Heat loss per fastener (W/m²K)</span>
+                        <span title="Thermal loss characteristic per fastener (ISO 6946 symbol χ)">Heat loss per fastener (W/K)</span>
                         <DraftSafeNumberInput id={`${annexFieldId}-chi`} min={0} step={0.001} value={annexChi || ''}
                           onChange={(e) => {
                             const text = e.target.value.trim();

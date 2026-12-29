@@ -12,17 +12,19 @@ import type {
   AssemblyElementMode,
   AssemblyExample,
   AssemblyLayer,
-  AssemblyLayerSolid,
   CavityRow,
   ExternalDetailProfileLink,
   LayerMaterialProperties,
   MaterialRow,
 } from './assemblyTypes';
 import { buildAssemblyDisplayName } from './assemblyNaming';
-import { migrateLegacyCavityLayer } from './assemblyCavityModel';
+import { floorMarksOf, migrateLegacyCavityLayer } from './assemblyCavityModel';
 import { ASSEMBLY_SET_ASIDE_KEY } from './assemblyAppliedUi';
 
-/** Restore a saved or bundled library stack for either calculator or bulk apply. */
+/**
+ * Restore a saved or bundled library stack for either calculator or bulk apply. A layer whose material the
+ * library lacks stays, with no material: the build-up gives no U-value until the assessor chooses one.
+ */
 export function layersFromLibraryAssembly(
   row: AssemblyExample,
   materialsById: Map<string, MaterialRow>,
@@ -32,12 +34,13 @@ export function layersFromLibraryAssembly(
   for (const L of row.layers) {
     if (L.kind === 'solid') {
       const mid = L.materialId ?? '';
-      if (!mid || !materialsById.has(mid)) continue;
       out.push({
         kind: 'solid',
-        materialId: mid,
+        materialId: materialsById.has(mid) ? mid : '',
         thickness_m: typeof L.thickness_m === 'number' && L.thickness_m > 0 ? L.thickness_m : 0.1,
-        repeatingBridges: L.repeatingBridges,
+        repeatingBridges: L.repeatingBridges?.map((bridge) => (
+          materialsById.has(bridge.bridgeMaterialId) ? bridge : { ...bridge, bridgeMaterialId: '' })),
+        ...floorMarksOf(L),
       });
     } else {
       const ct = L.cavityType ?? '';
@@ -53,6 +56,7 @@ export function layersFromLibraryAssembly(
           gap_thickness_m: L.gap_thickness_m,
           surface_emissivity: L.surface_emissivity,
           annexFAirVoidLevelOverride: L.annexFAirVoidLevelOverride,
+          ...floorMarksOf(L),
         }),
       );
     }
@@ -71,23 +75,22 @@ function statedProperties(from: LayerMaterialProperties): LayerMaterialPropertie
     typeof from[key] === 'number' ? [[key, from[key]]] : [])) as LayerMaterialProperties;
 }
 
-/** What a layer stores of its material: its properties, and the name, category and base of an own one. */
+/** What a layer stores of its material: its properties, and what an own one says of itself. */
 function materialProperties(material: MaterialRow): LayerMaterialProperties {
   return {
     ...statedProperties(material),
     ...(isOwnMaterialId(material.id) ? {
       material_name: material.name,
-      ...(material.category ? { material_category: material.category } : {}),
-      ...(material.base ? { material_base: material.base } : {}),
+      ...(material.insulation ? { material_insulation: material.insulation } : {}),
     } : {}),
   };
 }
 
 /** `row` with exactly its material's properties: a library material's replace the ones it had. */
-function withProperties<T extends LayerMaterialProperties>(row: T, material: MaterialRow | undefined): T {
+export function withProperties<T extends LayerMaterialProperties>(row: T, material: MaterialRow | undefined): T {
   if (!material) return row;
   const out = { ...row };
-  for (const key of [...MATERIAL_PROPERTY_KEYS, 'material_name', 'material_category', 'material_base'] as const) delete out[key];
+  for (const key of [...MATERIAL_PROPERTY_KEYS, 'material_name', 'material_insulation'] as const) delete out[key];
   return { ...out, ...materialProperties(material) };
 }
 
@@ -114,37 +117,36 @@ export function ownMaterials(layers: readonly AssemblyLayer[]): MaterialRow[] {
     { ...layer, id: layer.materialId },
     ...(layer.repeatingBridges ?? []).map((bridge) => ({ ...bridge, id: bridge.bridgeMaterialId })),
   ])).flatMap((row) => {
-    const { id, material_name: name, material_category: category, material_base: base, lambda_W_mK } = row;
+    const { id, material_name: name, material_insulation: insulation, lambda_W_mK } = row;
     return id && isOwnMaterialId(id) && name !== undefined && lambda_W_mK !== undefined
-      ? [{ id, name, shortName: name, ...(category ? { category } : {}), ...(base ? { base } : {}), ...statedProperties(row), lambda_W_mK }] : [];
+      ? [{ id, name, shortName: name, ...(insulation ? { insulation } : {}), ...statedProperties(row), lambda_W_mK }] : [];
   });
 }
 
-/** The workspace library with the own materials of `layers`: the model carries them, so each reader finds them in any workspace. */
-export function libraryWithOwnMaterials(library: BundledAssemblyLibrary, layers: readonly AssemblyLayer[]): BundledAssemblyLibrary {
-  const own = ownMaterials(layers);
+/** The library with the own materials that a build-up or a model carries, so that each reader finds them in any workspace. */
+export function libraryWithOwnMaterials(library: BundledAssemblyLibrary, own: readonly MaterialRow[]): BundledAssemblyLibrary {
   return own.length ? { ...library, materialsById: new Map([...library.materialsById, ...own.map((m) => [m.id, m] as const)]) } : library;
 }
 
 /**
- * The layer with an own material of these values. The id comes from all of them, so one name with two λ is two
- * materials, and the thermal bridge calculator, which knows a material by its id, keeps them apart. A library
- * `material` is the base of the own one, which keeps it through each later change (`materialKind`).
+ * An own material of these values. The id comes from all of them, so one name with two λ is two materials, and the
+ * thermal bridge calculator, which knows a material by its id, keeps them apart.
  */
-export function layerWithOwnMaterial(layer: AssemblyLayerSolid, material: MaterialRow): AssemblyLayerSolid {
-  const { name, category, lambda_W_mK } = material;
-  const base = isOwnMaterialId(material.id) ? material.base : { id: material.id, lambda_W_mK };
-  const own = { name, category, base, ...statedProperties(material), lambda_W_mK };
-  const id = `${OWN_MATERIAL_ID_PREFIX}${fnv1aHex16(JSON.stringify(own))}`;
-  return withProperties({ ...layer, materialId: id }, { ...own, id, shortName: name });
+export function ownMaterial(material: Pick<MaterialRow, 'name' | 'insulation' | 'lambda_W_mK'> & LayerMaterialProperties): MaterialRow {
+  const { name, insulation, lambda_W_mK } = material;
+  const own = { name, insulation, ...statedProperties(material), lambda_W_mK };
+  return { ...own, id: `${OWN_MATERIAL_ID_PREFIX}${fnv1aHex16(JSON.stringify(own))}`, shortName: name };
 }
 
-/** `row` with its material's properties when it states none. */
+/** `row` with its material's properties when it states none, and those of a library material when they are corrected for the same λ. An own material is as the model states it. */
 function filled<T extends LayerMaterialProperties>(row: T, material: MaterialRow | undefined): T {
-  return row.lambda_W_mK === undefined ? withProperties(row, material) : row;
+  const isCorrected = !!material && !isOwnMaterialId(material.id) && row.lambda_W_mK === material.lambda_W_mK && MATERIAL_PROPERTY_KEYS.some((key) => row[key] !== material[key]);
+  return row.lambda_W_mK === undefined || isCorrected ? withProperties(row, material) : row;
 }
 
-/** A stored build-up (`vulcan_assembly_v1` or one set aside) with the material properties its layers lack. */
+const lambdasIn = (extra: Record<string, unknown>) => JSON.stringify(extra).split('"lambda_W_mK"').length;
+
+/** A stored build-up (`vulcan_assembly_v1` or one set aside) with its layers' material properties from the library (`filled`). */
 function filledEnvelope(envelope: unknown, materialsById: Map<string, MaterialRow>): unknown {
   const layers = (envelope as { assemblySnapshot?: { layers?: unknown } } | null)?.assemblySnapshot?.layers;
   if (!Array.isArray(layers)) return envelope;
@@ -164,7 +166,9 @@ function filledEnvelope(envelope: unknown, materialsById: Map<string, MaterialRo
  * Saved models from before the build-up stored its materials' properties: each layer and bridge
  * that states none takes them from the workspace library, so the model carries what its U-value is
  * worked out from. A material the library lacks stays without; the element keeps its stored U-value
- * and resistance. Returns the elements changed, by id, and one notice line for each.
+ * and resistance. Returns the elements changed, by id, and one notice line for each that lacked them.
+ * A layer whose library material has another density or specific heat now takes it: `refitDerivedFabricValues`
+ * lists the heat capacity that it changes.
  */
 export function fillLayerMaterialProperties<E extends { id: string; name?: string; extra_json?: unknown }>(
   elements: readonly E[],
@@ -184,7 +188,7 @@ export function fillLayerMaterialProperties<E extends { id: string; name?: strin
     }
     if (next === record) continue;
     changed[element.id] = { ...element, extra_json: next };
-    lines.push(openNoticeLine({ what: `${element.name ?? element.id} build-up`, after: "filled in with the library's material values", why: 'an earlier version saved the build-up without them' }));
+    if (lambdasIn(next) > lambdasIn(record)) lines.push(openNoticeLine({ what: `${element.name ?? element.id} build-up`, after: "filled in with the library's material values", why: 'an earlier version saved the build-up without them' }));
   }
   return { changed, lines };
 }
@@ -296,19 +300,15 @@ export function buildUserAssemblyExample(
   const name = buildAssemblyDisplayName(layers, materialsById, cavityRows);
   const layerJson = layers.map((L) => {
     if (L.kind === 'solid') {
-      const row: Record<string, unknown> = {
+      return {
         kind: 'solid' as const,
         materialId: L.materialId,
         thickness_m: round6(L.thickness_m),
+        ...floorMarksOf(L),
+        ...(L.repeatingBridges?.length
+          ? { repeatingBridges: L.repeatingBridges.map((b) => ({ id: b.id, bridgeMaterialId: b.bridgeMaterialId, definition: b.definition })) }
+          : {}),
       };
-      if (L.repeatingBridges && L.repeatingBridges.length > 0) {
-        row.repeatingBridges = L.repeatingBridges.map((b) => ({
-          id: b.id,
-          bridgeMaterialId: b.bridgeMaterialId,
-          definition: b.definition,
-        }));
-      }
-      return row as AssemblyExample['layers'][number];
     }
     return {
       kind: 'cavity' as const,
@@ -320,6 +320,7 @@ export function buildUserAssemblyExample(
       ...(L.annexFAirVoidLevelOverride !== undefined
         ? { annexFAirVoidLevelOverride: L.annexFAirVoidLevelOverride }
         : {}),
+      ...floorMarksOf(L),
     };
   });
   return {

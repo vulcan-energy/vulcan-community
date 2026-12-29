@@ -8,16 +8,18 @@ import { useCallback, useState, type Dispatch, type SetStateAction } from 'react
  *
  * When the source key changes, callers see the new initial value immediately instead
  * of briefly rendering the previous source's draft and resetting it in an effect.
+ *
+ * The third result is for a change that the source gets too: the value takes it, and stays when the key changes with it.
  */
 export function useKeyedState<T>(
   key: string,
   initialValue: T,
-): [T, Dispatch<SetStateAction<T>>] {
-  const [entry, setEntry] = useState(() => ({ key, value: initialValue }));
+): [T, Dispatch<SetStateAction<T>>, (change: (value: T) => T) => void] {
+  const [entry, setEntry] = useState<{ key?: string; value: T }>(() => ({ key, value: initialValue }));
+  const value = entry.key === undefined || entry.key === key ? entry.value : initialValue;
   if (entry.key !== key) {
-    setEntry({ key, value: initialValue });
+    setEntry({ key, value });
   }
-  const value = entry.key === key ? entry.value : initialValue;
 
   const setValue = useCallback<Dispatch<SetStateAction<T>>>((action) => {
     setEntry((current) => {
@@ -29,5 +31,7 @@ export function useKeyedState<T>(
     });
   }, [initialValue, key]);
 
-  return [value, setValue];
+  const changeWithSource = useCallback((change: (value: T) => T) => setEntry((current) => ({ value: change(current.value) })), []);
+
+  return [value, setValue, changeWithSource];
 }

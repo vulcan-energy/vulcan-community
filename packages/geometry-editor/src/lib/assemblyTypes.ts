@@ -13,9 +13,7 @@ export type AssemblyElementMode =
   | 'BuildingElementGround'
   | 'BuildingElementAdjacentUnconditionedSpace_Simple'
   | 'BuildingElementAdjacentConditionedSpace'
-  | 'BuildingElementPartyWall'
-  /** 2D thermal-bridge junction regions — includes subgrade soils (unlike opaque wall assemblies). */
-  | 'ThermalBridgeJunctionRegion';
+  | 'BuildingElementPartyWall';
 
 /** Citation for thermal-mass design values transcribed from standards (audit / mass heuristics). */
 interface ThermalPropertiesSource {
@@ -48,13 +46,9 @@ export interface MaterialRow {
   sourceType?: string;
   sourceSection?: string;
   sourceQuote?: string;
-  surfaceDensity_kg_m2_max?: number;
-  /** An own material's start in the library (`materialKind`). */
-  base?: MaterialBase;
+  /** The insulation that an own material is: a type of `insulation_types` in `fabric_values.json`, or "Other". */
+  insulation?: string;
 }
-
-/** The library material that an own material started from, with the λ it had. */
-export interface MaterialBase { id: string; lambda_W_mK: number }
 
 export interface CavityRow {
   cavityType: string;
@@ -82,12 +76,12 @@ export type RepeatingBridgeDefinition =
  * The thermal properties of a layer's (or a bridge's) material as applied, stored with it in
  * the build-up so the model carries them: the converter computes U, R and heat capacity from
  * them without the workspace library (`vulcan-model-transform` `assembly_u_value.rs`). A material
- * of the assessor's own (`user:mat:…`) also has its name, category
- * and base here: another library lacks it.
+ * of the assessor's own (`user:mat:…`) also has its name and insulation
+ * here: another library lacks it.
  */
 export type LayerMaterialProperties = Partial<
   Pick<MaterialRow, 'lambda_W_mK' | 'density_kg_m3' | 'specific_heat_J_kg_K' | 'volumetric_heat_capacity_MJ_m3K'>
-> & { material_name?: string; material_category?: string; material_base?: MaterialBase };
+> & { material_name?: string; material_insulation?: string };
 
 export interface RepeatingBridgeRow extends LayerMaterialProperties {
   /** Stable id for React keys / editing (not persisted in HEM). */
@@ -96,7 +90,13 @@ export interface RepeatingBridgeRow extends LayerMaterialProperties {
   definition: RepeatingBridgeDefinition;
 }
 
-export interface AssemblyLayerSolid extends LayerMaterialProperties {
+/** Only where the assessor chose the layer that the floor rests on, or that of the other home beside a party wall (`floorLayer.ts`). */
+export interface FloorMarks {
+  carriesFloor?: true;
+  carriesFarFloor?: true;
+}
+
+export interface AssemblyLayerSolid extends LayerMaterialProperties, FloorMarks {
   kind: 'solid';
   materialId: string;
   thickness_m: number;
@@ -104,7 +104,7 @@ export interface AssemblyLayerSolid extends LayerMaterialProperties {
   repeatingBridges?: RepeatingBridgeRow[];
 }
 
-export interface AssemblyLayerCavity {
+export interface AssemblyLayerCavity extends FloorMarks {
   kind: 'cavity';
   /**
    * Legacy cavity preset id / provenance tag. Explicit cavities may omit this and derive thermal
@@ -140,7 +140,7 @@ export interface AssemblyExample {
   id: string;
   name: string;
   elementType: string;
-  layers: Array<{
+  layers: Array<FloorMarks & {
     kind: 'solid' | 'cavity';
     materialId?: string;
     thickness_m?: number;

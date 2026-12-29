@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { getSchemaObjectForMode } from './schemaCache';
-import { getVulcanDescriptionOverride, type TooltipDescriptionSource } from './schemaDescriptionOverrides';
 import {
   asSchemaNode,
   isSchemaNode,
@@ -33,7 +32,14 @@ export interface ParameterInfo {
   parentKeys: string[];
   param: SchemaNode; // The full schema object for this parameter
   variants?: string[]; // Which oneOf/anyOf variants this property applies to
-  source?: TooltipDescriptionSource;
+}
+
+/** The smallest and largest pipe diameter (mm) that the target's schema takes in an existing building, when it states them. */
+export function existingBuildingPipeLimits(rootSchema: unknown, key: string): { minimum: number; maximum: number } | undefined {
+  const defs = (rootSchema as { $defs?: Record<string, SchemaNode> } | null | undefined)?.$defs ?? {};
+  const [, hemie] = Object.entries(defs).find(([name]) => name.startsWith('hemie__') && name.endsWith('__WaterPipework')) ?? [];
+  const { minimum, maximum } = (hemie?.properties?.[key] ?? {}) as { minimum?: number; maximum?: number };
+  return minimum === undefined || maximum === undefined ? undefined : { minimum, maximum };
 }
 
 /**
@@ -549,17 +555,7 @@ function findParameterInRoot(
   const bestMatch = filteredResults[0];
   const param = bestMatch.param;
   const jsonPath = `#/${bestMatch.path.join('/')}`;
-  let description = param.description || '';
-  let source: TooltipDescriptionSource = 'schema';
-
-  // Option A: apply HEM guidance overrides only when schema lacks a description.
-  if (!description || description.trim().length === 0) {
-    const override = getVulcanDescriptionOverride(elementType, bestMatch.paramId);
-    if (override) {
-      description = override;
-      source = 'hem_guidance';
-    }
-  }
+  const description = param.description || '';
   const units = extractUnitsFromDescription(description);
   const constraints = extractConstraints(param);
 
@@ -576,6 +572,5 @@ function findParameterInRoot(
     jsonPath,
     parentKeys: bestMatch.path.slice(0, -1),
     param,
-    source
   };
 }

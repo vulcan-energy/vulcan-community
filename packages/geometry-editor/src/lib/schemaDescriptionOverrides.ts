@@ -8,18 +8,16 @@ import { OPENING_ANGLE_HELP } from './openingAngles';
  * HEM guidance tooltip overrides (Option A + UI-only fields), and — since R4.6b-3 —
  * the FIELD LABEL CONTENT RULE that decides what an Advanced Fields row is called.
  *
- * We treat the active browser schema (core or FHS) as the source of truth.
- * However:
- * - Some schema nodes have missing/empty descriptions (we can't edit upstream engine trees).
- * - Some fields are UI/CSV-only and are intentionally *not* in the schema.
+ * The upstream schemas leave some fields with no text, describe some wrongly, and do not hold the UI/CSV-only
+ * fields. We cannot edit them.
  *
  * This file is the **single location** for HEM/FHS guidance-aligned tooltip descriptions
  * (DESNZ-defined input summaries).
  *
  * Policy:
- * - If schema provides a non-empty description: **use schema**
- * - Else if an override exists here: **use HEM guidance override**
- * - Else fall back to showing schema metadata only (type/enum/constraints)
+ * - A text or a unit here always wins over the schema's (`resolveFieldPresentation`).
+ * - An empty text (`description: ''`) means that the label says it all: the field shows no text, the schema's included.
+ * - A field with no entry here shows the schema's text.
  *
  * The label rule lives at the BOTTOM of this file (`resolveFieldLabelContent`), for the
  * same reason the descriptions live here: a field's display text is override-able data
@@ -27,8 +25,6 @@ import { OPENING_ANGLE_HELP } from './openingAngles';
  * per-field label patches R4.6b spent three slices retiring. `HardcodedFieldInfo` grew a
  * `label` field rather than a second parallel map.
  */
-
-export type TooltipDescriptionSource = 'schema' | 'hem_guidance';
 
 type FieldUnitSemantic = 'fraction' | 'unitless';
 
@@ -49,8 +45,6 @@ export interface HardcodedFieldInfo {
   units?: string;
   /** Explicit meaning for numeric values whose schema has no useful physical unit. */
   unitSemantic?: FieldUnitSemantic;
-  /** The schema's own description or unit is wrong for what HEM reads; this override replaces both. */
-  correctsSchema?: boolean;
   /** UI-only numeric model field included in completeness diagnostics. */
   modelAuthoring?: boolean;
   /**
@@ -75,7 +69,6 @@ export interface HardcodedFieldInfo {
 }
 
 const WINDOW_SHADING_DISTANCE = 'Distance from the edge of the glass, not the frame, to the near edge of the shading (unit: m). For an overhang, measure up from the top of the glass. For a side fin, measure across from the side of the glass. For an obstacle, measure out from the glass.';
-const DUCT_LENGTH = 'Length of the ventilation ductwork (unit: m).';
 /** The circuit controller's class: its field, and the controller a blank circuit asks for by it. */
 const ECODESIGN_CLASS_LABEL = 'Ecodesign control class';
 
@@ -298,7 +291,6 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     type: 'number',
     units: 'L/min',
     // The schema text says l/s, but HEM divides this value by 60 (heating_systems/emitters.py).
-    correctsSchema: true,
   },
   // A smart hot water tank's pump: its key names the unit, which the label leaves out.
   'power_pump_kW': {
@@ -316,7 +308,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   },
   'fan_power_W': {
     kinds: ['WetEmitter', 'System'],
-    description: 'Fan powers for which the fan coil test gives heat output.',
+    description: 'The power of the fan at each speed in its test (unit: W).',
     type: 'number',
     units: 'W',
   },
@@ -368,7 +360,6 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     description: 'Minimum flow rate of the heating circuit, in litres per minute (L/min). For a value in L/s, multiply by 60.',
     type: 'number',
     units: 'L/min',
-    correctsSchema: true,
   },
   'max_flow_rate': {
     kinds: ['System'],
@@ -376,14 +367,12 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     description: 'Maximum flow rate of the heating circuit, in litres per minute (L/min). For a value in L/s, multiply by 60.',
     type: 'number',
     units: 'L/min',
-    correctsSchema: true,
   },
   'DispatchMode': {
     kinds: ['System'],
     description: 'How the circuit shares the load between its heat sources. Needed when it has more than one. Alternate: the sources are called in priority order and each takes the load that is left. Parallel: the load is split between the sources in proportion to their capacity.',
     type: 'string',
     // The schema text names the HeatSource key; this one is in plain words.
-    correctsSchema: true,
   },
   'inverter_peak_power_dc': {
     kinds: ['OnSiteGeneration'],
@@ -411,6 +400,10 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   'inverter_type': {
     kinds: ['OnSiteGeneration'],
     description: 'Type of inverter used for this PV system. For example, a string inverter (single unit serving a whole string of panels) or an optimised/optimiser-based inverter (module-level power electronics that can improve performance under partial shading).',
+    type: 'string',
+  },
+  'OnSiteGeneration:EnergySupply': {
+    description: 'The electricity supply that the solar panels feed.',
     type: 'string',
   },
   'EnergySupply': {
@@ -469,26 +462,6 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     type: 'number',
     units: 'm²',
   },
-  'BuildingElementGround:area': {
-    description: 'Area of the ground floor element within this zone (unit: m²).',
-    type: 'number',
-    units: 'm²',
-  },
-  'BuildingElementAdjacentConditionedSpace:area': {
-    description: 'Area of the building element adjacent to a conditioned space (unit: m²).',
-    type: 'number',
-    units: 'm²',
-  },
-  'BuildingElementAdjacentUnconditionedSpace_Simple:area': {
-    description: 'Area of the building element adjacent to an unconditioned space (unit: m²).',
-    type: 'number',
-    units: 'm²',
-  },
-  'BuildingElementPartyWall:area': {
-    description: 'Area of the party wall element (unit: m²).',
-    type: 'number',
-    units: 'm²',
-  },
   'WetEmitter:area': {
     description:
       'Underfloor heating: gross heated floor area (m²) for this UFH entry. UFH uses total area rather than the same “number of elements” convention as radiators and fan coils.',
@@ -504,7 +477,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   },
   // HEM:EPC states each radiator's own length.
   'core:WetEmitter:length': {
-    description: 'Length of the radiator (unit: m).',
+    description: '',
     type: 'number',
     units: 'm',
   },
@@ -514,6 +487,11 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
       'Radiator exponent n: output = c × (mean water temperature − room temperature)^n, from the radiator\'s BS EN 442 test data. A blank radiator takes its type\'s. Number of units, not n, counts radiators.',
     type: 'number',
     unitSemantic: 'unitless',
+  },
+  'BuildingElementPartyWall:pitch': {
+    description: 'Tilt angle of the party wall from horizontal (unit: degrees, range: 60-120, where 90°=vertical).',
+    type: 'number',
+    units: 'degrees',
   },
   // A party wall's fabric inputs, as its form names them: the rule's "U Value Whole Wall" says neither which side nor which part.
   'BuildingElementPartyWall:u_value': {
@@ -632,8 +610,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     units: 'W/m²K',
   },
   'WetEmitter:emitter_floor_area': {
-    description:
-      'Underfloor heating: gross heated floor area (m²) for this emitter object. The batch build maps the main Area field here; edit in Advanced only for an intentional override.',
+    description: 'The heated floor area of the underfloor heating (unit: m²).',
     type: 'number',
     units: 'm²',
   },
@@ -741,7 +718,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   // Nested System advanced fields use the enclosing System/subtype context.
   // These entries intentionally mirror the same wet-emitter semantics above.
   'System:SpaceHeatSystem:c': {
-    description: 'Emitter characteristic constant used by the overall-c radiator branch.',
+    description: 'The constant c of the emitter, from its BS EN 442 test data.',
     type: 'number',
     unitSemantic: 'unitless',
   },
@@ -776,7 +753,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     unitSemantic: 'fraction',
   },
   'System:HotWaterSource:efficiency': {
-    description: 'Dimensionless efficiency or performance ratio for the selected heat-source branch.',
+    description: 'The efficiency of the point-of-use water heater, from 0 to 1.',
     type: 'number',
     unitSemantic: 'unitless',
   },
@@ -832,7 +809,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     units: 'kW',
   },
   'System:PreHeatedWaterSource:length': {
-    description: 'The length of the pipe (unit: m).',
+    description: '',
     type: 'number',
     units: 'm',
   },
@@ -842,7 +819,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     units: 'kW',
   },
   'System:HotWaterSource:power': {
-    description: 'Rated power for the selected hot-water heat-source branch (unit: kW).',
+    description: 'The rated power of the heater (unit: kW).',
     type: 'number',
     units: 'kW',
   },
@@ -853,25 +830,25 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     units: 'kW',
   },
   // Display labels and units for the product-less system forms (the schema's own titles are engine words).
-  'System:HotWaterSource:volume': { description: 'Volume of the tank (unit: litres)', type: 'number', units: 'litres' },
+  'System:HotWaterSource:volume': { description: '', type: 'number', units: 'litres' },
   'System:HotWaterSource:daily_losses': { description: 'Heat the full tank loses in 24 hours (unit: kWh/24h)', type: 'number', units: 'kWh/24h' },
   'System:HotWaterSource:primary_flow_rate': { description: 'Flow rate through the coil (unit: L/min)', type: 'number', units: 'L/min' },
   'System:HotWaterSource:temp_flow_limit_upper': { description: 'Highest flow temperature the heat source supplies (unit: deg C)', type: 'number', units: 'deg C' },
   'System:SpaceHeatSystem:temp_flow_limit_upper': { description: 'Highest flow temperature the heat source supplies (unit: deg C)', type: 'number', units: 'deg C' },
-  'System:SpaceHeatSystem:temp_diff_emit_dsgn': { description: 'Design temperature difference between emitter flow and return (unit: K)', type: 'number', units: 'K', correctsSchema: true },
-  'System:HeatSourceWet:electricity_circ_pump': { description: 'Electrical power of the circulation pump (unit: kW)', type: 'number', units: 'kW' },
-  'System:HeatSourceWet:electricity_standby': { description: 'Electrical power in standby mode (unit: kW)', type: 'number', units: 'kW' },
+  'System:SpaceHeatSystem:temp_diff_emit_dsgn': { description: 'Design temperature difference between emitter flow and return (unit: K)', type: 'number', units: 'K' },
+  'System:HeatSourceWet:electricity_circ_pump': { description: '', type: 'number', units: 'kW' },
+  'System:HeatSourceWet:electricity_standby': { description: '', type: 'number', units: 'kW' },
   // The engine reads these in the unit given here (its `input.rs`, and the sums that use them).
-  'System:HeatSourceWet:power_crankcase_heater': { description: 'Electrical power of the crankcase heater (unit: kW)', type: 'number', units: 'kW' },
-  'System:HeatSourceWet:power_heating_warm_air_fan': { description: 'Electrical power of the warm air fan (unit: kW)', type: 'number', units: 'kW' },
+  'System:HeatSourceWet:power_crankcase_heater': { description: '', type: 'number', units: 'kW' },
+  'System:HeatSourceWet:power_heating_warm_air_fan': { description: '', type: 'number', units: 'kW' },
   'System:HeatSourceWet:power_max_backup': { description: 'The most heat that the backup heater gives (unit: kW)', type: 'number', units: 'kW' },
   'System:HeatSourceWet:power_off': { description: 'Electrical power when the heat pump is off (unit: kW)', type: 'number', units: 'kW' },
-  'System:HeatSourceWet:power_standby': { description: 'Electrical power in standby mode (unit: kW)', type: 'number', units: 'kW' },
+  'System:HeatSourceWet:power_standby': { description: '', type: 'number', units: 'kW' },
   'System:HeatSourceWet:electricity_full_load': { description: 'Electrical power at full load (unit: kW)', type: 'number', units: 'kW' },
   'System:HeatSourceWet:electricity_part_load': { description: 'Electrical power at part load (unit: kW)', type: 'number', units: 'kW' },
   'System:HeatSourceWet:rated_charge_power': { description: 'Power that charges the heat battery (unit: kW)', type: 'number', units: 'kW' },
   'System:HeatSourceWet:max_rated_losses': { description: 'The most heat that the heat battery loses (unit: kW)', type: 'number', units: 'kW' },
-  'System:HeatSourceWet:power_max': { description: 'The most heat that the heat interface unit gives (unit: kW)', type: 'number', units: 'kW' },
+  'System:HeatSourceWet:power_max': { description: 'The most heat that this unit gives (unit: kW). The limit of a direct feed is for space heating only.', type: 'number', units: 'kW' },
   'System:HeatSourceWet:HIU_daily_loss': { description: 'Heat the heat interface unit loses in a day (unit: kWh/day)', type: 'number', units: 'kWh/day' },
   'System:HeatSourceWet:daily_losses': { description: 'Heat the buffer tank loses in a day (unit: kWh/day)', type: 'number', units: 'kWh/day' },
   'System:HotWaterSource:power_pump': { description: 'Electrical power of the collector pump (unit: kW)', type: 'number', units: 'kW' },
@@ -879,7 +856,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   'System:SpaceHeatSystem:pwr_in': { description: 'Electrical power that charges the storage heater (unit: kW)', type: 'number', units: 'kW' },
   'System:SpaceHeatSystem:rated_power_instant': { description: 'Heat output of the backup heater in the storage heater (unit: kW)', type: 'number', units: 'kW' },
   'System:SpaceHeatSystem:storage_capacity': { description: 'Heat the storage heater holds when it is full (unit: kWh)', type: 'number', units: 'kWh' },
-  'System:SpaceHeatSystem:fan_pwr': { description: 'Electrical power of the fan (unit: W)', type: 'number', units: 'W' },
+  'System:SpaceHeatSystem:fan_pwr': { description: '', type: 'number', units: 'W' },
   'System:PreHeatedWaterSource:daily_losses': { description: 'Heat the full tank loses in 24 hours (unit: kWh/24h)', type: 'number', units: 'kWh/24h' },
   'System:PreHeatedWaterSource:power_max': { description: 'The most heat that the heat pump gives (unit: kW)', type: 'number', units: 'kW' },
   'System:PreHeatedWaterSource:daily_losses_declared': { description: 'Standing heat loss (unit: kWh/day)', type: 'number', units: 'kWh/day' },
@@ -894,7 +871,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   'bypass_fraction_recirculated': { label: 'Return water recirculated' },
   // Heating circuit: plain sentence-case words, no abbreviations.
   'thermal_mass': { label: 'Thermal mass' },
-  'variable_flow': { label: 'Variable flow' },
+  'variable_flow': { label: 'Variable flow', kinds: ['System'], description: 'Choose Yes if the pump changes its flow rate to match the heat demand, and No if the flow rate is fixed.' },
   'product_id': { label: 'Product ID' },
   // A heat source's second supply: the electricity its pumps and fans use.
   'EnergySupply_aux': { label: 'Auxiliary energy supply', kinds: ['System'], description: 'The electricity supply that the pumps, fans and controls take their power from.' },
@@ -911,9 +888,9 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     type: 'number',
     units: 'litres',
   },
-  'System:HotWaterSource:heat_exchanger_surface_area': { description: 'Surface area of the heat exchanger coil (unit: m²)', type: 'number', units: 'm²' },
+  'System:HotWaterSource:heat_exchanger_surface_area': { description: '', type: 'number', units: 'm²' },
   'System:SpaceHeatSystem:thermal_mass': {
-    description: "Thermal mass of the circuit that is not in its radiators, for example a buffer tank (unit: kWh/K). HEM adds the thermal mass of each radiator to it.",
+    description: 'The heat that warms the heater or the heating circuit by 1 kelvin (unit: kWh/K). For a circuit, leave out the radiators, the underfloor heating and the pipes: they have their own inputs.',
     type: 'number',
     units: 'kWh/K',
   },
@@ -953,7 +930,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     units: 'm³/h',
   },
   'System:HeatSourceWet:design_flow_temp': {
-    description: "Design flow temperature for the heating system (unit: Celsius)",
+    description: '',
     type: 'number',
     units: 'Celsius',
   },
@@ -992,7 +969,6 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     type: 'number',
     unitSemantic: 'unitless',
     // The schema says kWh, but the engine multiplies r1 by the test energy in kWh: r1 has no unit.
-    correctsSchema: true,
   },
   'System:HotWaterSource:storage_loss_factor_1': {
     description: 'The combi boiler\'s storage loss factor F1, from its hot water test (EN 13203-2). Copy it from the product data.',
@@ -1059,12 +1035,12 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     units: 'h',
   },
   'System:HeatSourceWet:efficiency_full_load': {
-    description: 'Boiler net efficiency at full load.',
+    description: 'The gross efficiency of the boiler at full load, from 0 to 1. For a net efficiency, multiply it by 0.901 for mains gas or 0.921 for LPG.',
     type: 'number',
     unitSemantic: 'fraction',
   },
   'System:HeatSourceWet:efficiency_part_load': {
-    description: 'Boiler net efficiency at part load; test values may exceed one.',
+    description: 'The gross efficiency of the boiler at part load, from 0 to 1.12. For a net efficiency, multiply it by 0.901 for mains gas or 0.921 for LPG.',
     type: 'number',
     unitSemantic: 'fraction',
   },
@@ -1089,7 +1065,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     unitSemantic: 'fraction',
   },
   'System:HeatSourceWet:pwr_in': {
-    description: 'Heat-battery charging power (unit: kW).',
+    description: '',
     type: 'number',
     units: 'kW',
   },
@@ -1109,7 +1085,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     units: 'kWh',
   },
   'System:HeatSourceWet:fan_pwr': {
-    description: 'Fan electrical power (unit: W).',
+    description: '',
     type: 'number',
     units: 'W',
   },
@@ -1132,6 +1108,19 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     description: 'Coefficient of performance at the heat-pump test condition.',
     type: 'number',
     unitSemantic: 'unitless',
+  },
+  'System:HeatSourceWet:backup_ctrl_type': {
+    description: 'Top up: the backup heater adds its heat to the heat pump\'s heat. Substitute: the backup heater works in place of the heat pump.',
+  },
+  'System:HeatSourceWet:modulating_control': {
+    description: 'Choose Yes if the heat pump can change its output, and No if it only turns on and off.',
+  },
+  'System:HeatSourceWet:var_flow_temp_ctrl_during_test': {
+    description: 'Choose Yes if the EN 14825 test changed the flow temperature with the outdoor temperature. The test report says which.',
+  },
+  'System:HeatSourceWet:time_constant_onoff_operation': {
+    description: 'How slowly the heat pump responds when it turns on and off (unit: seconds). Copy it from the product data. The HEM Database has 140 for each heat pump.',
+    units: 's',
   },
   'System:HeatSourceWet:eahp_mixed_ext_air_ratio': {
     description: 'External-air portion of mixed air for an exhaust-air heat pump (0–1).',
@@ -1185,10 +1174,10 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     description: 'One of the cooling systems that this group holds.',
   },
   'core:System:SpaceHeatSystem:length': {
-    description: 'The measured length of the duct (unit: m). Leave it blank: HEM works it out from the number of supply grilles.',
+    description: 'The length of the duct (unit: m). For the whole ductwork, leave it blank: HEM works it out from the number of supply grilles.',
   },
   'core:System:SpaceHeatSystem:product_id': {
-    description: 'The controller in the HEM Database. Leave it blank to choose the class of the control yourself.',
+    description: 'The product in the HEM Database. For a controller, leave it blank to choose the class of the control yourself.',
   },
   'core:System:SpaceHeatSystem:weather_compensation_curve_id': {
     description: 'The weather compensation curve in the HEM Database. Leave it blank to enter the curve yourself.',
@@ -1346,7 +1335,6 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   'System:WWHRS:system_c_efficiency_factor': {
     description: 'The number that turns the System A efficiencies into those of System C. The default is 0.88. HEM uses it when System C has no efficiencies of its own.',
     // The HEM:FHS schema text says 0.87: the engine uses 0.88 (input.rs `default_system_c_efficiency_factor`; DESNZ question E139).
-    correctsSchema: true,
   },
   'System:WWHRS:system_c_utilisation_factor': {
     description: 'The utilisation factor of the unit in System C. Enter it when a shower uses the unit in System C.',
@@ -1401,16 +1389,14 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     description: 'How the panels are fixed: on rails above the roof, built into the roof, or on the ground. HEM:EPC uses it to find how well air moves behind the panels.',
     type: 'string',
     choice: true,
-    correctsSchema: true,
   },
   // `hemie_systems.rs`: a panel count replaces the drawn height and width.
   'OnSiteGeneration:panel_count': {
     description: 'The number of panels in the array. Leave it blank to size the array from its drawn area. A number replaces the drawn width and height.',
     type: 'number',
-    correctsSchema: true,
   },
   'OnSiteGeneration:area': {
-    description: 'Surface area of the photovoltaic (PV) array (unit: m²).',
+    description: 'The area of the whole array, not of one panel (unit: m²).',
     type: 'number',
     units: 'm²',
   },
@@ -1499,7 +1485,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     type: 'string',
   },
   'ContextShading:shading_type': {
-    description: 'Type of external shading object: "obstacle" (nearby building or structure) or "overhang" (horizontal projection).',
+    description: 'An obstacle is a building or a structure near the home. An overhang is above the home, such as a balcony.',
     type: 'string',
   },
   'start_angle': {
@@ -1516,7 +1502,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   },
   'distance': {
     kinds: ['ContextShading'],
-    description: 'Distance measurement. For a shading object: the distance at right angles from the dwelling\'s nearest wall to the middle of the object\'s nearest face (unit: m). Vulcan derives it from the drawing.',
+    description: 'The distance at right angles from the dwelling\'s nearest wall to the middle of the object\'s nearest face (unit: m). Vulcan works it out from the drawing.',
     type: 'number',
     units: 'm',
   },
@@ -1550,7 +1536,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   },
   'parts': {
     kinds: ['ContextShading'],
-    description: 'One direction range and distance for each face of the object seen from the dwelling\'s centre, clockwise. Vulcan derives them from the drawing; each face is its own shading object in HEM. Start Angle, End Angle and Distance hold the whole object: its first start, its last end and its nearest distance.',
+    description: 'One row for each face of the object, seen from the shading centre, clockwise. Vulcan works them out from the drawing.',
     type: 'string',
   },
   'height': {
@@ -1564,11 +1550,6 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     type: 'number',
     units: 'm',
   },
-  'BuildingElementOpaque:height': {
-    description: 'Height of the opaque building element (unit: m).',
-    type: 'number',
-    units: 'm',
-  },
   'ContextShading:height': {
     description: 'Height above the ground of the top of an obstacle, or of the underside of an overhang (unit: m). Measure from the lowest point where the ground meets the dwelling.',
     type: 'number',
@@ -1576,7 +1557,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   },
   'context_shading_type': {
     kinds: ['ContextShading'],
-    description: 'Type of external shading object: "obstacle" (nearby building or structure) or "overhang" (horizontal projection).',
+    description: 'An obstacle is a building or a structure near the home. An overhang is above the home, such as a balcony.',
     type: 'string',
   },
   'context_shading_distance': {
@@ -1612,7 +1593,6 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     description: 'The height of the middle of this part of the window above the bottom of the window (unit: m).',
     type: 'number',
     units: 'm',
-    correctsSchema: true,
   },
   'MechanicalVentilationDuctwork:parent_element': {
     description: 'The MVHR unit that this duct connects to.',
@@ -1635,12 +1615,12 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   },
   'area_cm2': {
     kinds: ['Vents', 'System'],
-    description: 'Equivalent free area of the air vent opening (unit: cm², range: 1-999999). Based on BS EN 16798-7, section 6.4.3.6.',
+    description: 'The equivalent area of the air vent or the air terminal, from its product data (unit: cm²).',
     type: 'number',
     units: 'cm²',
   },
   'Vents:area_cm2': {
-    description: 'Equivalent free area of the air vent opening (unit: cm², range: 1-999999).',
+    description: 'The equivalent area of the air vent, from its product data (unit: cm²).',
     type: 'number',
     units: 'cm²',
   },
@@ -1744,37 +1724,17 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     units: 'm',
   },
   'OnSiteGeneration:height': {
-    description: 'Height of the photovoltaic (PV) array (unit: m). This is the dimension of the PV panel array up its slope.',
+    description: 'The size of the array up its slope (unit: m).',
     type: 'number',
     units: 'm',
   },
   'OnSiteGeneration:width': {
-    description: 'Width of the photovoltaic (PV) array (unit: m).',
-    type: 'number',
-    units: 'm',
-  },
-  'BuildingElementOpaque:width': {
-    description: 'Width of the opaque building element (unit: m).',
+    description: 'The size of the array along its base (unit: m).',
     type: 'number',
     units: 'm',
   },
   'BuildingElementTransparent:width': {
     description: 'The width of the hole in the wall or roof that the window fills, frame included (unit: m).',
-    type: 'number',
-    units: 'm',
-  },
-  'BuildingElementAdjacentConditionedSpace:width': {
-    description: 'Width of the building element adjacent to a conditioned space (unit: m).',
-    type: 'number',
-    units: 'm',
-  },
-  'BuildingElementAdjacentUnconditionedSpace_Simple:width': {
-    description: 'Width of the building element adjacent to an unconditioned space (unit: m).',
-    type: 'number',
-    units: 'm',
-  },
-  'BuildingElementPartyWall:width': {
-    description: 'Width of the party wall element (unit: m).',
     type: 'number',
     units: 'm',
   },
@@ -1793,12 +1753,12 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   // MechanicalVentilation
   'ventilation_type': {
     kinds: ['MechanicalVentilation', 'System'],
-    description: 'Ventilation system type: "Intermittent MEV", "Centralised continuous MEV", "Decentralised continuous MEV", or "MVHR" (balanced with heat recovery).',
+    description: 'Intermittent MEV: fans that run only when a room needs them. Continuous MEV: fans that always run, one for the home (centralised) or one in each wet room (decentralised). MVHR: supply and extract fans that recover heat. Positive input ventilation: a fan that blows air into the home.',
     type: 'string',
   },
   'vent_type': {
     kinds: ['MechanicalVentilation', 'System'],
-    description: 'Ventilation system type: "Intermittent MEV", "Centralised continuous MEV", "Decentralised continuous MEV", or "MVHR" (balanced with heat recovery).',
+    description: 'Intermittent MEV: fans that run only when a room needs them. Continuous MEV: fans that always run, one for the home (centralised) or one in each wet room (decentralised). MVHR: supply and extract fans that recover heat. Positive input ventilation: a fan that blows air into the home.',
     type: 'string',
   },
   'MechanicalVentilation:Control': {
@@ -1824,30 +1784,18 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   },
   'design_outdoor_air_flow_rate': {
     kinds: ['MechanicalVentilation', 'System'],
-    description: 'Design outdoor air flow rate (unit: m³/hour). Required airflow rate for the mechanical ventilation system to meet ventilation requirements.',
+    description: 'The design outdoor air flow rate (unit: m³/hour). For a value in l/s, multiply it by 3.6.',
     type: 'number',
     units: 'm³/hour',
   },
-  'design_zone_cooling_covered_by_mech_vent': {
-    kinds: ['MechanicalVentilation', 'System'],
-    description: 'Design cooling load covered by the mechanical ventilation system for the served zone. Use 0 if the ventilation system does not provide space cooling.',
-    type: 'number',
-    units: 'kW',
-  },
-  'design_zone_heating_covered_by_mech_vent': {
-    kinds: ['MechanicalVentilation', 'System'],
-    description: 'Design heating load covered by the mechanical ventilation system for the served zone. Use 0 if the ventilation system does not provide space heating.',
-    type: 'number',
-    units: 'kW',
-  },
   'ductwork': {
     kinds: ['MechanicalVentilation', 'System'],
-    description: 'List of ductwork elements installed in this mechanical ventilation system. Each ductwork element defines the physical characteristics (length, diameter, insulation) of supply or extract ducts, used to calculate heat losses and pressure drops.',
+    description: 'The supply, extract, intake and exhaust ducts of the MVHR unit. HEM finds their heat losses from their lengths, sizes and insulation.',
     type: 'array',
   },
   'mvhr_eff': {
     kinds: ['MechanicalVentilation', 'System'],
-    description: 'MVHR (Mechanical Ventilation with Heat Recovery) efficiency (unit: dimensionless, range: 0-1). The fraction of heat recovered from exhaust air and transferred to supply air. Only applicable for MVHR systems.',
+    description: 'The share of the heat in the extract air that the MVHR unit gives to the supply air, from 0 to 1. Copy it from the product data.',
     type: 'number',
     unitSemantic: 'fraction',
   },
@@ -1864,7 +1812,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   'sup_air_flw_ctrl': {
     kinds: ['MechanicalVentilation', 'System'],
     label: 'Supply Air Flow Rate Control',
-    description: 'Supply air flow rate control type: "ODA" (Outdoor Air - flow rate based on outdoor air requirements).',
+    description: 'How the supply air flow rate is controlled. Outdoor air: the flow rate follows the need for outdoor air.',
     type: 'string',
   },
   'sup_air_temp_ctrl': {
@@ -1881,13 +1829,13 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   },
   'measured_air_flow_rate': {
     kinds: ['MechanicalVentilation', 'System'],
-    description: 'Measured air flow rate (unit: litres per second, optional). Actual measured airflow used with measured fan power to derive SFP.',
+    description: 'The air flow rate of the fan in the same test as its power (unit: l/s).',
     type: 'number',
     units: 'l/s',
   },
   'measured_fan_power': {
     kinds: ['MechanicalVentilation', 'System'],
-    description: 'Measured fan power (unit: W, optional). Actual measured fan power consumption for validation or calibration instead of calculated fan power based on SFP.',
+    description: 'The electrical power of the fan in its test (unit: W). HEM divides it by the measured air flow rate to get the specific fan power.',
     type: 'number',
     units: 'W',
   },
@@ -1919,7 +1867,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   // BuildingElementOpaque
   'is_unheated_pitched_roof': {
     kinds: ['BuildingElementOpaque'],
-    description: 'Whether this is an unheated pitched roof (boolean). When true, the internal pitch is set to 0° (horizontal) for heat transfer calculations, regardless of the external pitch.',
+    description: 'Choose Yes for a sloped roof over an unheated loft. HEM then takes its inner face, the ceiling, as level.',
     type: 'boolean',
   },
   'is_external_door': {
@@ -2039,12 +1987,12 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   },
   // A ventilation system's own duct list.
   'MechanicalVentilation:length': {
-    description: DUCT_LENGTH,
+    description: 'The length of the duct (unit: m).',
     type: 'number',
     units: 'm',
   },
   'MechanicalVentilationDuctwork:length': {
-    description: DUCT_LENGTH,
+    description: 'The length of the duct (unit: m).',
     type: 'number',
     units: 'm',
   },
@@ -2101,7 +2049,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   },
   'cross_section_shape': {
     kinds: ['MechanicalVentilationDuctwork', 'MechanicalVentilation', 'System'],
-    description: 'Cross-section shape of the ductwork: "circular" or "rectangular" (square). Determines how dimensions are specified (diameter for circular, perimeter for rectangular).',
+    description: 'The shape of the duct. Enter the internal and external diameters of a circular duct, or the perimeter of a rectangular one.',
     type: 'string',
   },
   'duct_perimeter_mm': {
@@ -2116,34 +2064,14 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     type: 'number',
     units: 'mm',
   },
-  'MechanicalVentilationDuctwork:external_diameter_mm': {
-    description: 'External diameter of circular ductwork (unit: mm).',
-    type: 'number',
-    units: 'mm',
-  },
   'WaterPipework:length': {
     description: 'The length of the pipe (unit: m).',
     type: 'number',
     units: 'm',
   },
-  'WaterPipework:external_diameter_mm': {
-    description: 'External diameter of the pipework (unit: mm).',
-    type: 'number',
-    units: 'mm',
-  },
   'internal_diameter_mm': {
     kinds: ['MechanicalVentilationDuctwork', 'MechanicalVentilation', 'WaterPipework', 'System'],
     description: 'The size of the inside of the pipe or duct (unit: mm).',
-    type: 'number',
-    units: 'mm',
-  },
-  'MechanicalVentilationDuctwork:internal_diameter_mm': {
-    description: 'Internal diameter of circular ductwork (unit: mm).',
-    type: 'number',
-    units: 'mm',
-  },
-  'WaterPipework:internal_diameter_mm': {
-    description: 'Internal diameter of the pipework (unit: mm).',
     type: 'number',
     units: 'mm',
   },
@@ -2153,35 +2081,15 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     type: 'number',
     units: 'W/m·K',
   },
-  'MechanicalVentilationDuctwork:insulation_thermal_conductivity': {
-    description: 'Thermal conductivity of the ductwork insulation (unit: W/m·K).',
-    type: 'number',
-    units: 'W/m·K',
-  },
-  'WaterPipework:insulation_thermal_conductivity': {
-    description: 'Thermal conductivity of the pipework insulation (unit: W/m·K).',
-    type: 'number',
-    units: 'W/m·K',
-  },
   'insulation_thickness_mm': {
     kinds: ['MechanicalVentilationDuctwork', 'MechanicalVentilation', 'WaterPipework', 'System'],
     description: 'The thickness of the insulation around the pipe or duct (unit: mm).',
     type: 'number',
     units: 'mm',
   },
-  'MechanicalVentilationDuctwork:insulation_thickness_mm': {
-    description: 'Thickness of the ductwork insulation (unit: mm).',
-    type: 'number',
-    units: 'mm',
-  },
-  'WaterPipework:insulation_thickness_mm': {
-    description: 'Thickness of the pipework insulation (unit: mm).',
-    type: 'number',
-    units: 'mm',
-  },
   'reflective': {
     kinds: ['MechanicalVentilationDuctwork', 'MechanicalVentilation', 'System'],
-    description: 'Whether the ductwork surface is reflective (boolean).',
+    description: 'Choose Yes if the outer surface of the duct, or of its insulation, is reflective, such as foil.',
     type: 'boolean',
   },
   // Decentralised extract fans state the room they serve; plant states whether it is inside the heated space.
@@ -2190,13 +2098,13 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     type: 'string',
   },
   'System:location': {
-    description: 'Where the unit is: "internal" (inside the heated space) or "external" (outside it).',
+    description: 'Whether this unit, pipe or duct is inside the heated space or outside it.',
     type: 'string',
   },
   // WaterPipework
   'location': {
     kinds: ['WaterPipework', 'HotWaterDemand'],
-    description: 'Location of the water pipework: "internal" (within heated space) or "external" (outside heated space). Internal pipework contributes to internal gains, external has heat losses.',
+    description: 'Whether the pipe is inside the heated space or outside it.',
     type: 'string',
   },
   'pipe_contents': {
@@ -2221,24 +2129,24 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   'areal_heat_capacity': { label: 'Heat capacity per area' },
   'pipework_type': {
     kinds: ['WaterPipework'],
-    description: 'Pipework classification: "primary" (main supply pipework) or "distribution" (distribution pipework).',
+    description: 'Primary pipes join the heat source to the cylinder. Distribution pipes take hot water to the taps.',
     type: 'string',
   },
   // ElectricBattery
   'capacity': {
     kinds: ['ElectricBattery', 'System'],
-    description: 'Energy storage capacity of the battery system (unit: kWh).',
+    description: 'The energy that the battery holds when it is new (unit: kWh). HEM lowers it for the battery\'s age.',
     type: 'number',
     units: 'kWh',
   },
   'battery_location': {
     kinds: ['ElectricBattery', 'System'],
-    description: 'Location of the battery system: "inside" (within heated space) or "outside" (outside heated space). Internal batteries contribute to internal gains.',
+    description: 'Whether the battery is inside or outside the heated space. HEM keeps a battery inside at 20 °C. A battery outside holds less in cold weather.',
     type: 'string',
   },
   'grid_charging_possible': {
     kinds: ['ElectricBattery', 'System'],
-    description: 'Whether the battery can be charged from the electrical grid (boolean). When true, the battery can import electricity from the grid in addition to on-site generation (e.g., PV).',
+    description: 'Choose Yes if the battery can charge from the grid as well as from the solar panels.',
     type: 'boolean',
   },
   // BuildingElementAdjacent
@@ -2357,12 +2265,6 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     description: 'How sheltered the site is from wind: Sheltered, Average or Exposed. It applies only to a suspended floor.',
     type: 'string',
   },
-  // Historical misspelling retained as a defensive alias for older UI lookups.
-  'sheifl_fact_location': {
-    kinds: ['BuildingElementGround'],
-    description: 'How sheltered the site is from wind: Sheltered, Average or Exposed. It applies only to a suspended floor.',
-    type: 'string',
-  },
   'area_per_perimeter_vent': {
     kinds: ['BuildingElementGround'],
     description: 'Area of ventilation openings per unit perimeter run for a suspended floor void (m²/m).',
@@ -2411,39 +2313,33 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   },
   'edge_insulation': {
     kinds: ['BuildingElementGround'],
-    description: 'Edge insulation details for slab-on-ground floors. Vulcan’s steady U-value helper treats this as an equivalent edge correction and, when multiple entries exist, uses the entry with the largest effective improvement rather than summing entries.',
+    description: 'The insulation at the edge of the slab. With more than one, Vulcan uses the one with the largest effect.',
     type: 'array',
   },
   // ElectricBattery - missing fields
   'battery_age': {
     kinds: ['ElectricBattery', 'System'],
-    description: 'Age of the battery system (years).',
+    description: '',
     type: 'number',
     units: 'years',
   },
   'maximum_charge_rate_one_way_trip': {
     kinds: ['ElectricBattery', 'System'],
-    description: 'Maximum charge rate of the battery (unit: kW).',
+    description: '',
     type: 'number',
     units: 'kW',
   },
   'maximum_discharge_rate_one_way_trip': {
     kinds: ['ElectricBattery', 'System'],
-    description: 'Maximum discharge rate of the battery (unit: kW).',
+    description: '',
     type: 'number',
     units: 'kW',
   },
   'minimum_charge_rate_one_way_trip': {
     kinds: ['ElectricBattery', 'System'],
-    description: 'Minimum charge rate of the battery (unit: kW).',
+    description: '',
     type: 'number',
     units: 'kW',
-  },
-  // OnSiteGeneration - missing fields
-  'photovoltaic_ventilation_strategy': {
-    kinds: ['OnSiteGeneration'],
-    description: 'Ventilation strategy for the photovoltaic system inverter. Affects internal gains if the inverter is located inside the building.',
-    type: 'string',
   },
   // An existing home's glazing section: its opening type, and how far each part opens (HEMIE's three categories).
   'BuildingElementTransparent:window_sections': {
@@ -2521,11 +2417,6 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
       'The blinds and curtains on the window.',
     type: 'string',
   },
-  'window_parts_list': {
-    kinds: ['BuildingElementTransparent'],
-    description: 'List of window parts or components. Used for detailed window specification.',
-    type: 'string',
-  },
   'BuildingElementTransparent:security_risk': {
     description: WINDOW_SECURITY_RISK_HELPER,
     type: 'boolean',
@@ -2549,13 +2440,13 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     choice: true,
   },
   'Global:BuildingLength': {
-    description: 'Longest internal footprint dimension (m) for characteristic dwelling size inputs.',
+    description: 'The longest side of the building footprint (unit: m).',
     type: 'number',
     units: 'm',
     modelAuthoring: true,
   },
   'Global:BuildingWidth': {
-    description: 'Shorter internal footprint dimension (m); pairs with building length.',
+    description: 'The size of the building footprint at right angles to its length (unit: m).',
     type: 'number',
     units: 'm',
     modelAuthoring: true,
@@ -2568,14 +2459,12 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   },
   'Global:NumberOfHabitableRooms': {
     description: 'Count each living room, dining room, kitchen-diner, bedroom and study. Do not count a room used only as a kitchen, a utility room, a bathroom or a WC, or a hall, stairs or landing.',
-    correctsSchema: true,
     type: 'integer',
     unitSemantic: 'unitless',
     modelAuthoring: true,
   },
   'Global:NumberOfHotTappedRooms': {
     description: 'Count each room with a tap, bath or shower that the hot water system feeds. Do not count a room that has only an electric shower or its own water heater.',
-    correctsSchema: true,
     type: 'integer',
     unitSemantic: 'unitless',
     modelAuthoring: true,
@@ -2671,7 +2560,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     description: 'Choose Yes if noise outside stops people from opening the windows at night. HEM then keeps the windows closed while people sleep.',
   },
   'Global:AirPermeability_test_result': {
-    description: 'Measured envelope air-flow rate per unit envelope area.',
+    description: 'The air permeability in the air test report.',
     type: 'number',
     units: 'm³/(h·m²)',
     modelAuthoring: true,
@@ -2695,7 +2584,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
     modelAuthoring: true,
   },
   'Zone:floorArea': {
-    description: 'Zone floor area used for model authoring (unit: m²).',
+    description: '',
     type: 'number',
     units: 'm²',
     modelAuthoring: true,
@@ -2714,8 +2603,7 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   },
   PartO_active_cooling_required: {
     kinds: ['Global'],
-    description:
-      'Part O overheating: when applicable, the dwelling is assessed including active (mechanical) cooling where required.',
+    description: 'Choose Yes if the home needs cooling to pass Part O. The notional dwelling then has cooling too.',
     type: 'boolean',
   },
   'Global:NumberOfBedrooms': {
@@ -2726,7 +2614,6 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   },
   'Global:NumberOfWetRooms': {
     description: 'Count each room that makes the air damp: each kitchen, utility room, bathroom, shower room and WC.',
-    correctsSchema: true,
     type: 'integer',
     unitSemantic: 'unitless',
     modelAuthoring: true,
@@ -2993,12 +2880,6 @@ export const TOOLTIP_OVERRIDES: Record<string, HardcodedFieldInfo> = {
   },
 };
 
-function cleanDesc(s: string | undefined): string | null {
-  if (!s) return null;
-  const trimmed = s.trim();
-  return trimmed.length > 0 ? trimmed : null;
-}
-
 function pushUnique(target: string[], value: string | undefined): void {
   if (value && !target.includes(value)) target.push(value);
 }
@@ -3049,7 +2930,7 @@ export function getFieldMetadata(context: FieldMetadataContext): FieldMetadataMa
 
   for (const [index, key] of keys.entries()) {
     const info = TOOLTIP_OVERRIDES[key];
-    if (!info || !(cleanDesc(info.description) || info.units || info.unitSemantic)) continue;
+    if (!info || !(info.description !== undefined || info.units || info.unitSemantic)) continue;
     if (index < scoped || (elementType !== undefined && sharedWith(info, elementType))) return { info, key };
     // A lookup with no kind (a report's unit for a bare key) takes a shared entry's unit, never its text.
     if (elementType === undefined && (info.units || info.unitSemantic)) return { info: { ...info, description: undefined }, key };
@@ -3071,22 +2952,6 @@ export function getHardcodedFieldInfo(fieldName: string, elementType?: string): 
     elementType,
     label: fieldName,
   })?.info ?? null;
-}
-
-/**
- * Schema overlay lookup used by `findParameterInSchema`.
- * Intentionally param-based only (no `label:` keys).
- */
-export function getVulcanDescriptionOverride(elementType: string | undefined, paramId: string): string | null {
-  const scoped = elementType ? TOOLTIP_OVERRIDES[`${elementType}:${paramId}`] : undefined;
-  const scopedDesc = cleanDesc(scoped?.description);
-  if (scopedDesc) return scopedDesc;
-  for (const k of [`*:${paramId}`, paramId]) {
-    const hit = TOOLTIP_OVERRIDES[k];
-    const desc = cleanDesc(hit?.description);
-    if (hit && desc && elementType !== undefined && sharedWith(hit, elementType)) return desc;
-  }
-  return null;
 }
 
 /* ───────────────────────────────────────────────────────────────────────────────

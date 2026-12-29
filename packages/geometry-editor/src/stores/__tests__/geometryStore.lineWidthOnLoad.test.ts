@@ -39,7 +39,7 @@ describe('a drawn line saved with no width', () => {
     expect((byName('Hall partition') as { width?: number }).width).toBeCloseTo(2.4, 6);
     expect((byName('Front wall') as { width?: number }).width).toBe(8);
     const { issues } = validateElementCore(byName('Hall partition'), { schemaPort: unavailableGeometrySchemaPort, elementsById: store.getState().elementsById });
-    expect(JSON.stringify(issues)).not.toMatch(/Enter a width/);
+    expect(JSON.stringify(issues)).not.toMatch(/Enter the width/);
   });
 
   it('lists each width it fills in the open notice', () => {

@@ -68,29 +68,31 @@
     "Wall 1-8": false
   },
   "apps/cli/src/__tests__/fixtures/estimated-lean-to-room-left-out-deep.csv": {
-    "Extension 1 Wall 0-7": false,
-    "Extension 1 Wall 0-8": false,
+    "Extension 1 Wall 0-10": false,
+    "Extension 1 Wall 0-11": false,
     "Extension 1 Wall 0-9": false,
     "Party Wall 0-2": true,
-    "Party Wall 1-5": false,
+    "Party Wall 1-7": false,
     "Wall 0-0": true,
     "Wall 0-1": true,
-    "Wall 1-3": false,
+    "Wall 0-3": true,
     "Wall 1-4": false,
-    "Wall 1-6": false
+    "Wall 1-5": false,
+    "Wall 1-6": false,
+    "Wall 1-8": false
   },
   "apps/cli/src/__tests__/fixtures/estimated-lean-to-room-left-out-main-room.csv": {
     "Extension 1 Wall 0-10": false,
     "Extension 1 Wall 0-11": false,
     "Extension 1 Wall 0-9": false,
     "Party Wall 0-2": true,
-    "Party Wall 1-6": false,
+    "Party Wall 1-7": false,
     "Wall 0-0": true,
     "Wall 0-1": true,
     "Wall 0-3": true,
     "Wall 1-4": false,
     "Wall 1-5": false,
-    "Wall 1-7": false,
+    "Wall 1-6": false,
     "Wall 1-8": false
   },
   "apps/cli/src/__tests__/fixtures/estimated-lean-to-room-left-out.csv": {
@@ -98,26 +100,28 @@
     "Extension 1 Wall 0-11": false,
     "Extension 1 Wall 0-9": false,
     "Party Wall 0-2": true,
-    "Party Wall 1-6": false,
+    "Party Wall 1-7": false,
     "Wall 0-0": true,
     "Wall 0-1": true,
     "Wall 0-3": true,
     "Wall 1-4": false,
     "Wall 1-5": false,
-    "Wall 1-7": false,
+    "Wall 1-6": false,
     "Wall 1-8": false
   },
   "apps/cli/src/__tests__/fixtures/estimated-lean-to-room-main-room-over-all.csv": {
-    "Extension 1 Wall 0-7": false,
-    "Extension 1 Wall 0-8": false,
+    "Extension 1 Wall 0-10": false,
+    "Extension 1 Wall 0-11": false,
     "Extension 1 Wall 0-9": false,
     "Party Wall 0-2": true,
-    "Party Wall 1-5": false,
+    "Party Wall 1-7": false,
     "Wall 0-0": true,
     "Wall 0-1": true,
-    "Wall 1-3": false,
+    "Wall 0-3": true,
     "Wall 1-4": false,
-    "Wall 1-6": false
+    "Wall 1-5": false,
+    "Wall 1-6": false,
+    "Wall 1-8": false
   },
   "apps/cli/src/__tests__/fixtures/estimated-stepped-flush-party-converts.csv": {
     "Extension 1 Wall 0-6": false,
@@ -576,6 +580,20 @@
     "Wall (S) passage": false,
     "Wall (W)": true,
     "Wall (W) F1": false
+  },
+  "crates/vulcan-model-transform/tests/fixtures/floor_over/upper_walls_set_in_80_mm.csv": {
+    "Party Wall": true,
+    "Up Wall (E)": false,
+    "Up Wall (N)": false,
+    "Up Wall (S)": false,
+    "Up Wall (S) 1": false,
+    "Up Wall (W)": false,
+    "Up party wall": false,
+    "Wall (E)": true,
+    "Wall (N)": true,
+    "Wall (S)": true,
+    "Wall (S) 1": true,
+    "Wall (W)": true
   },
   "crates/vulcan-model-transform/tests/fixtures/rooms_per_part/extension_room.csv": {
     "Ext E": true,

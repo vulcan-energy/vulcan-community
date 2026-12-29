@@ -797,23 +797,33 @@ export const heightBelowStoreyAbove = (element: Element, geometry: { width: numb
   return above && geometry.width > 0 ? roundToTwoDecimals(geometry.height - above.areaAboveM2 / geometry.width) : geometry.height;
 };
 
+/** The area of an opaque element before its openings: without the wall above the storey's ceiling, less its openings there (they are netted as a whole). */
+const areaBeforeOpenings = (element: Element, elementsById: Record<string, Element>, floors: Floor[], globalOrientationOffset?: number): number => {
+  const above = getWallAboveStoreyCeiling(element, elementsById, floors);
+  return getElementGrossArea(element, globalOrientationOffset) - (above ? above.areaAboveM2 - above.openingAreaAboveM2 : 0);
+};
+
+/**
+ * The windows and doors of an opaque element cover it (a fully glazed conservatory wall): its net area of 0 is right, and
+ * the converter leaves it out for them (`hosts_openings`). Openings larger than it by more than rounding do not cover it,
+ * and nor do walls that stand on a roof with no opening: the converter sends that roof at its full area.
+ */
+export const openingsCoverElement = (element: BuildingElementOpaque, elementsById: Record<string, Element>, floors: Floor[], globalOrientationOffset?: number): boolean =>
+  childrenOf(element, elementsById).some((child) => child.type === 'BuildingElementTransparent' || isOpaqueExternalDoorLineElement(child))
+  && Math.abs(areaBeforeOpenings(element, elementsById, floors, globalOrientationOffset) - getOpaqueOpeningArea(element, elementsById, floors, globalOrientationOffset)) <= 0.05;
+
 export const getElementEffectiveArea = (
   element: Element,
   elementsById: Record<string, Element>,
   floors: Floor[],
   globalOrientationOffset?: number,
 ): number => {
-  const grossArea = getElementGrossArea(element, globalOrientationOffset);
-  // The wall above the storey's ceiling, less its openings there (they are netted below as a whole).
-  const above = getWallAboveStoreyCeiling(element, elementsById, floors);
-  const aboveCeiling = above ? above.areaAboveM2 - above.openingAreaAboveM2 : 0;
-
   if (element.type === 'BuildingElementOpaque') {
-    return roundToTwoDecimals(Math.max(0, grossArea - aboveCeiling - getOpaqueOpeningArea(element, elementsById, floors, globalOrientationOffset)));
+    return roundToTwoDecimals(Math.max(0, areaBeforeOpenings(element, elementsById, floors, globalOrientationOffset) - getOpaqueOpeningArea(element, elementsById, floors, globalOrientationOffset)));
   }
   if (element.type === 'BuildingElementPartyWall' || element.type === 'BuildingElementAdjacentUnconditionedSpace_Simple') {
-    return roundToTwoDecimals(Math.max(0, grossArea - aboveCeiling - getNonExposedWallOpeningArea(element, elementsById, globalOrientationOffset)));
+    return roundToTwoDecimals(Math.max(0, areaBeforeOpenings(element, elementsById, floors, globalOrientationOffset) - getNonExposedWallOpeningArea(element, elementsById, globalOrientationOffset)));
   }
 
-  return grossArea;
+  return getElementGrossArea(element, globalOrientationOffset);
 };

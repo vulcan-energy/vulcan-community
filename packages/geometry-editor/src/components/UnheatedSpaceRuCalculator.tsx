@@ -124,12 +124,9 @@ export const UnheatedSpaceRuCalculator: React.FC<UnheatedSpaceRuCalculatorProps>
     ? assemblyById.get(formula.exposedAssemblyId)
     : undefined;
 
-  const assemblyU = useMemo(() => {
-    if (!library || !selectedExposedAssembly) return null;
-    const { u, errors } = computeUFromSavedAssembly(selectedExposedAssembly, library);
-    if (errors.length > 0 || u == null) return null;
-    return u;
-  }, [library, selectedExposedAssembly]);
+  const { u: assemblyU, errors: assemblyErrors } = useMemo(() => (
+    library && selectedExposedAssembly ? computeUFromSavedAssembly(selectedExposedAssembly, library) : { u: null, errors: [] }
+  ), [library, selectedExposedAssembly]);
 
   const effectiveSumAeUeWperK = useMemo(() => {
     if (formula.sumMode === 'combined') {
@@ -452,7 +449,7 @@ export const UnheatedSpaceRuCalculator: React.FC<UnheatedSpaceRuCalculatorProps>
                     {assemblyU != null ? (
                   <>Derived U-value: <strong>{roundRu(assemblyU)}</strong> W/m²·K</>
                 ) : library ? (
-                  <span style={{ color: 'var(--text-warning, #b45309)' }}>Could not compute U for this assembly.</span>
+                  <span style={{ color: 'var(--text-warning, #b45309)' }}>{assemblyErrors[0] ?? 'This assembly is not in your library. Choose another one.'}</span>
                 ) : (
                   <span>Loading assembly library…</span>
                 )}

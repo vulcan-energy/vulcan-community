@@ -1321,6 +1321,10 @@ impl<'a> El<'a> {
     fn flag(&self, key: &str) -> bool {
         self.get(key).and_then(Value::as_bool) == Some(true)
     }
+    /// Whether the run refuses its build-up (E074), so that it states no value of it.
+    fn build_up_refused(&self) -> bool {
+        self.flag(crate::assembly_u_value::BUILD_UP_REFUSED)
+    }
     /// A wall whose base is below the ground.
     pub(crate) fn starts_below_ground(&self) -> bool {
         self.num("base_height").is_some_and(|b| b < 0.0)
@@ -2835,6 +2839,7 @@ impl Ctx<'_> {
         // mix differs, as `agreed` counts it.
         let u_values: BTreeSet<String> = elements
             .iter()
+            .filter(|e| !e.build_up_refused())
             .map(
                 |e| match (e.num("u_value"), e.num("thermal_resistance_construction")) {
                     (Some(u), _) => format!("U {u}"),
@@ -3346,8 +3351,10 @@ impl Ctx<'_> {
     /// The value the elements state for a field, alike on each; HEMIE gives the group one
     /// value, so elements that differ (or that state it and leave it to the model) fail.
     fn agreed<'e>(&mut self, elements: &[&El<'e>], key: &str) -> Option<&'e Value> {
+        let of_build_up = crate::assembly_u_value::of_build_up(key);
         let values: BTreeSet<String> = elements
             .iter()
+            .filter(|e| !(of_build_up && e.build_up_refused()))
             .map(|e| e.get(key).map_or("the model's".into(), Value::to_string))
             .collect();
         if values.len() > 1 {
@@ -3806,10 +3813,10 @@ fn fine(p: P) -> P {
     p.map(|v| (v * 1e6).round() / 1e6)
 }
 
-/// Ours: corners of the building parts within `SAME_CORNER` of one another are one point, and a
-/// corner there along another part's edge is on it or just outside it, each to the micrometre. HEMIE
-/// refuses parts that overlap by more than 1e-9 m², as a turned plan's corners do by their last
-/// decimal place.
+/// Ours: corners of the building parts within `SAME_CORNER` of one another are one point, and no
+/// corner of a part is inside another part there: along another part's edge it is on it or just
+/// outside it, to the micrometre. HEMIE refuses parts that overlap by more than 1e-9 m², as a
+/// turned plan's corners do by their last decimal place.
 fn join_corners(parts: &mut [Part]) {
     const NEAR: f64 = parts::SAME_CORNER;
     let rings =
@@ -3838,21 +3845,37 @@ fn join_corners(parts: &mut [Part]) {
             }
         }
     }
-    for mut at in points {
-        for ring in rings(parts) {
-            if ring.contains(&at) {
-                continue;
-            }
-            for (a, b) in edges(&ring).map(|(a, b)| (fine(a), fine(b))) {
-                let way = unit(sub(b, a));
-                let along = dot(sub(at, a), way);
-                let in_by = cross(way, sub(fine(at), a));
-                if (NEAR..=dist(a, b) - NEAR).contains(&along) && (1e-10..=NEAR).contains(&in_by) {
-                    let out = add(add(a, scale(way, along)), scale([way[1], -way[0]], 2e-6));
-                    move_to(parts, at, fine(out));
-                    at = fine(out);
+    // A corner moved takes its edges with it, by a few micrometres, and another corner can then be
+    // inside: again, until none moves. Over 33,000 made plans the most was 9 times. A plan that does
+    // not settle keeps its overlap, and `plan_fault` refuses it.
+    for _ in 0..20 {
+        let mut moved = false;
+        for at in &mut points {
+            let has = |part: &Part| part.storeys.iter().any(|ring| ring.contains(at));
+            let owners = parts.iter().filter(|p| has(p)).count();
+            // A corner of one part alone can be anywhere in that part.
+            let others = parts.iter().filter(|p| owners > usize::from(has(p)));
+            for ring in others.flat_map(|p| p.storeys.clone()).collect::<Vec<_>>() {
+                if ring.contains(at) {
+                    continue;
+                }
+                for (a, b) in edges(&ring).map(|(a, b)| (fine(a), fine(b))) {
+                    let way = unit(sub(b, a));
+                    let along = dot(sub(*at, a), way);
+                    let in_by = cross(way, sub(fine(*at), a));
+                    if (NEAR..=dist(a, b) - NEAR).contains(&along)
+                        && (1e-10..=NEAR).contains(&in_by)
+                    {
+                        let out = add(add(a, scale(way, along)), scale([way[1], -way[0]], 2e-6));
+                        move_to(parts, *at, fine(out));
+                        *at = fine(out);
+                        moved = true;
+                    }
                 }
             }
+        }
+        if !moved {
+            break;
         }
     }
 }
@@ -4910,6 +4933,7 @@ fn convert(ctx: &mut Ctx, csv: &Rows) -> Option<(Value, Value)> {
         };
         if let Some(lower) = rings.iter().rev().find(|r| !r.is_empty()) {
             snap_onto(&mut ring, lower);
+            ring = parts::with_corners_of(&ring, lower);
         }
         rings.push(ring);
     }
@@ -7375,10 +7399,13 @@ fn roof(
     // ours (interim): HEMIE has no vaulted ceiling (heated slopes over a storey), so it is
     // entered as a loft roof whose documented U keeps the slopes' heat loss over the plan
     // footprint HEMIE applies it to. That needs one U-value from the slopes.
-    let vault_u = match heated.first() {
+    let stating: Vec<&El> = (pitched.iter().copied())
+        .filter(|p| !p.build_up_refused())
+        .collect();
+    let vault_u = match heated.first().filter(|_| !stating.is_empty()) {
         None => None,
         Some(p) => {
-            let us: Vec<Option<f64>> = pitched
+            let us: Vec<Option<f64>> = stating
                 .iter()
                 .map(|e| {
                     e.num("u_value").or_else(|| {
@@ -7405,7 +7432,7 @@ fn roof(
                 _ => {
                     // The fix names the slopes with no U-value: the slopes the assessor sees
                     // may already have one (a hip end or a slope over the loft may not).
-                    let blank: Vec<&str> = pitched
+                    let blank: Vec<&str> = stating
                         .iter()
                         .zip(&us)
                         .filter(|(_, u)| u.is_none())
@@ -9235,7 +9262,8 @@ fn room_in_roof(
         let message = if behind > GEOMETRY.outline_tol_m && !abutted {
             Some(format!("{long}, and {:.1} m of it is past the walls of {on}. {one_wall} If the plan is wrong, correct the walls of {on} or of the extension.", length - behind))
         } else if abutted
-            && height < max_height - crate::shared_tables::GEOMETRY.room_above_storey_behind_m
+            && height
+                < max_height - crate::shared_tables::GEOMETRY.room_above_storey_behind_m - 1e-6
         {
             Some(format!("The room in the roof is {max_height:.2} m high at its high side, and the storey behind it goes up only {:.2} m from the room's floor. {one_wall} If the drawing is wrong, correct the base height or height of {} there, or the room's Max ceiling height.", height.max(0.0), if low.is_empty() { format!("the walls of {on}") } else { format!("{low} or of the walls of {on}") }))
         } else if !abutted && (back.is_empty() || open > GEOMETRY.outline_tol_m) {
@@ -15329,6 +15357,17 @@ HEMIE_construction_external_wall,"{""wall_construction_type"":""cavity""}""#;
         let (_, errors, _) = run(&house(roof));
         assert_eq!(errors.len(), 1, "{errors:#?}");
         assert_eq!(errors[0].message, "Give roof 'Vault S' and the slopes with it one U-value: HEM:EPC takes a vaulted ceiling (heated slopes over a storey) as one loft roof.");
+        // A slope whose build-up the run refuses (E074) is not asked for a U-value too.
+        for others in [
+            r#""{""u_value"":0.3}""#,
+            r#""{""_vulcan_build_up_refused"":true}""#,
+        ] {
+            let mut roof = vault();
+            roof[0].push_str(r#""{""_vulcan_build_up_refused"":true}""#);
+            roof[1].push_str(others);
+            let (_, errors, _) = run(&house(roof));
+            assert!(errors.is_empty(), "{errors:#?}");
+        }
         // A roof part is named by its own name, which only its anchor slope carries.
         let mut roof = vault();
         roof[0].push_str(r#""{""hemie_bundle"":{""kind"":""roof"",""bundle_id"":""roof-1"",""role"":""slope:S"",""bundle_name"":""Roof 1""}}""#);
@@ -18288,6 +18327,30 @@ Battery 3,Z,ElectricBattery,ElectricBattery,"0,0,0","{""EnergySupply"":""third e
                     "knee {knee} m, gables {gables}"
                 );
             }
+        }
+    }
+
+    /// A room exactly the tolerance higher than the storey behind it is a room at every storey height:
+    /// the measured heights differ from the drawn ones in their last decimal place.
+    #[test]
+    fn a_room_the_tolerance_higher_than_the_storey_behind_it_is_a_room() {
+        let ext = [[2.0, 6.0], [6.0, 6.0], [6.0, 9.0], [2.0, 9.0]];
+        let outer = [
+            &BOX[..3],
+            &[[6.0, 6.0], [6.0, 9.0], [2.0, 9.0], [2.0, 6.0]],
+            &BOX[3..],
+        ]
+        .concat();
+        for storey in 230..290 {
+            let storey = f64::from(storey) / 100.0;
+            let knee = storey + GEOMETRY.room_above_storey_behind_m - 3.0 * TAN_20;
+            let mut exposed = house_with_extension(&outer, &BOX);
+            exposed.extend(extension_room(knee, true));
+            for row in exposed.iter_mut().filter(|r| r.starts_with("W1")) {
+                *row = row.replacen(",2.8,", &format!(",{storey},"), 1);
+            }
+            let sent = convert(&exposed, &[("Main floor", &BOX), ("Ext floor", &ext)]);
+            assert!(sent.is_ok(), "{storey} m: {sent:?}");
         }
     }
 

@@ -40,6 +40,8 @@ export type GeometrySourceComparisonCheckItem = Readonly<{
   label: string;
   detail: string;
   message: string;
+  /** The elements the row is about, where it is about more than the one it opens. */
+  elementIds?: readonly string[];
   /**
    * Where the row goes: the element or zone it is about (a roof part's member opens the part), at the element's field
    * `fieldKey`; the Global Settings field; or, where the model has none of what it asks about, the tool that places one.

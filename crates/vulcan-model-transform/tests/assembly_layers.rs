@@ -234,3 +234,253 @@ fn a_stated_ground_u_value_wins_over_the_layers_and_the_floor_calculation() {
         ["E_REQUIRED_INPUT /Zone/Zone 1/BuildingElement/Main floor/u_value: 'Main floor' has no floor construction resistance or U-value. Enter one on the element."]
     );
 }
+
+/// The fixture with `layers` and the `stored` values on the element.
+fn layered(fixture: &str, element_name: &str, layers: &Value, stored: &Value) -> String {
+    read(&format!("tests/fixtures/building_parts/{fixture}.csv"))
+        .lines()
+        .map(|line| match line.starts_with(&format!("{element_name},")) {
+            true => with_layers(line, layers, stored),
+            false => line.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn with_layers(line: &str, layers: &Value, stored: &Value) -> String {
+    let row = line
+        .rfind(",\"{")
+        .map_or(line.trim_end_matches(','), |at| &line[..at]);
+    let mut extra = json!({"colour": "Dark", "vulcan_assembly_v1": layers,
+        "mass_distribution_class": "D: Mass equally distributed", "psi_wall_floor_junc": 0.16});
+    extra
+        .as_object_mut()
+        .unwrap()
+        .extend(stored.as_object().unwrap().clone());
+    // A part's own wall stays its part's.
+    if let Some(at) = line.rfind(",\"{") {
+        let own: Value =
+            serde_json::from_str(&line[at + 2..line.len() - 1].replace("\"\"", "\"")).unwrap();
+        if let Some(tag) = own.get("hemie_bundle") {
+            extra["hemie_bundle"] = tag.clone();
+        }
+    }
+    format!("{row},{}", cell(&extra))
+}
+
+/// The build-up with no material in layer 2.
+fn blank_layer() -> Value {
+    let mut layers = build_up("BuildingElementOpaque", 90.0);
+    layers["assemblySnapshot"]["layers"][1]["materialId"] = json!("");
+    layers["thermalResistanceConstruction_m2K_W"] = json!(0.6);
+    layers
+}
+
+/// A build-up with a layer that has no material gives its element no value. Each target says that,
+/// with the layer, once, also for an existing building's roof and floor: not that the element lacks a U-value, nor by using a stored one.
+#[test]
+fn a_layer_with_no_material_is_named_on_every_target() {
+    let with =
+        |fixture: &str, name: &str, stored: Value| layered(fixture, name, &blank_layer(), &stored);
+    for stored in [json!({}), json!({"u_value": 0.3})] {
+        for name in ["G main 0", "Main floor", "Internal floor"] {
+            let fhs_csv = with("A_two_rooms_fhs", name, stored.clone());
+            let epc_csv = with("A_two_rooms_epc", name, stored.clone());
+            for (target, output) in [
+                (
+                    "a7",
+                    fhs(
+                        fhs_csv.clone(),
+                        ConversionProfile::CurrentRustFhs,
+                        "1.0.0a7",
+                    ),
+                ),
+                (
+                    "a9",
+                    fhs(fhs_csv, ConversionProfile::PythonFhsA9, "1.0.0a9"),
+                ),
+                ("EPC new build", epc(new_build(epc_csv))),
+            ] {
+                assert_eq!(
+                    errors_at(&output, name),
+                    [format!("E074 /Zone/Zone 1/BuildingElement/{name}: {name}: Layer 2: choose a material.")],
+                    "{target} {stored}"
+                );
+            }
+        }
+        // An existing building's walls, roof and floors.
+        for name in ["G main 0", "Main floor", "Ext roof", "Internal floor"] {
+            for resistance in [json!(0.6), Value::Null] {
+                let csv = with("A_two_rooms_epc", name, stored.clone()).replace(
+                    r#"""thermalResistanceConstruction_m2K_W"":0.6"#,
+                    &format!(r#"""thermalResistanceConstruction_m2K_W"":{resistance}"#),
+                );
+                let output = epc(csv);
+                assert_eq!(
+                    errors_at(&output, name),
+                    [format!("E074 /Zone/Zone 1/BuildingElement/{name}: {name}: Layer 2: choose a material.")],
+                    "EPC existing {stored} {resistance}"
+                );
+            }
+        }
+    }
+}
+
+/// The layers of a suspended floor also give its void height and the insulation under it. A refused
+/// build-up names what is wrong in its layers (here two faults), not the values it then lacks.
+#[test]
+fn a_suspended_floor_names_the_faults_of_its_layers_and_no_missing_value() {
+    let stated = json!({"thermal_transm_walls": 1.5, "area_per_perimeter_vent": 0.0015,
+        "shield_fact_location": "Average", "thickness_walls": 0.3});
+    let output = fhs(
+        layered("A_two_rooms_fhs", "Main floor", &blank_layer(), &stated)
+            .replace("Slab_no_edge_insulation", "Suspended_floor"),
+        ConversionProfile::PythonFhsA9,
+        "1.0.0a9",
+    );
+    assert_eq!(
+        errors_at(&output, "Main floor"),
+        [
+            "E074 /Zone/Zone 1/BuildingElement/Main floor: Main floor: Layer 2: choose a material.",
+            "E074 /Zone/Zone 1/BuildingElement/Main floor: Main floor: Suspended floors need one well ventilated cavity to mark the underfloor void.",
+        ]
+    );
+}
+
+/// An unfinished layer stops an existing building on each element, also where HEM:EPC reads no layers
+/// (an internal floor) or could take another wall's in its place (a bay's walls take their host's).
+#[test]
+fn an_existing_building_refuses_a_layer_with_no_material_on_every_element() {
+    let bay = ["Bay 1 left side", "Bay 1 front", "Bay 1 right side"];
+    let party = json!({"_vulcan_ui_party_element": true});
+    for (fixture, names, stored) in [
+        (
+            "epc_full_input/existing/bungalow_box_bay_split",
+            &bay[..],
+            json!({}),
+        ),
+        (
+            "epc_full_input/existing/bungalow_box_bay_split",
+            &bay[1..2],
+            json!({"u_value": 0.3}),
+        ),
+        (
+            "building_parts/A_two_rooms_epc",
+            &["Internal floor"],
+            json!({"thermal_resistance_construction": 0.6}),
+        ),
+        (
+            "building_parts/A_two_rooms_epc",
+            &["Internal floor"],
+            party.clone(),
+        ),
+    ] {
+        let run = |layers: &Value| {
+            let csv = read(&format!("tests/fixtures/{fixture}.csv"))
+                .lines()
+                .map(|line| {
+                    if !names
+                        .iter()
+                        .any(|name| line.starts_with(&format!("{name},")))
+                    {
+                        return line.to_string();
+                    }
+                    // A party ceiling faces up.
+                    let line = match stored == party {
+                        true => line.replace(",48.00,180,", ",48.00,0,"),
+                        false => line.to_string(),
+                    };
+                    with_layers(&line, layers, &stored)
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            errors_at(&epc(csv), "")
+        };
+        // What the drawing itself lacks (a party ceiling in a house) is no part of this.
+        let drawing = run(&build_up("BuildingElementOpaque", 90.0));
+        let mut errors = run(&blank_layer());
+        errors.retain(|e| !drawing.contains(e));
+        errors.sort();
+        let mut expected: Vec<String> = names
+            .iter()
+            .map(|name| {
+                format!(
+                    "E074 /Zone/Zone 1/BuildingElement/{name}: {name}: Layer 2: choose a material."
+                )
+            })
+            .collect();
+        expected.sort();
+        assert_eq!(errors, expected, "{names:?} {stored}");
+    }
+}
+
+/// A value the user typed sets the build-up aside, so its unfinished layer stops nothing.
+#[test]
+fn a_typed_value_sets_a_layer_with_no_material_aside() {
+    for (name, typed) in [
+        (
+            "Internal floor",
+            json!({"thermal_resistance_construction": 0.6}),
+        ),
+        ("G main 0", json!({"u_value": 0.3})),
+    ] {
+        let csv = layered("A_two_rooms_epc", name, &blank_layer(), &typed)
+            .replace("vulcan_assembly_v1", "_vulcan_assembly_v1_overridden");
+        for output in [epc(csv.clone()), epc(new_build(csv))] {
+            let errors = errors_at(&output, name);
+            assert!(!errors.iter().any(|e| e.starts_with("E074")), "{errors:?}");
+        }
+    }
+}
+
+/// Two slopes HEM:EPC takes as one, one with a layer that has no material: that layer is the only
+/// fault. The slopes' values are not said to differ, nor asked for, as loft slopes and as heated ones.
+#[test]
+fn a_slope_with_no_material_in_a_layer_is_said_once_beside_a_complete_one() {
+    for heated in [false, true] {
+        for stored in [
+            json!({}),
+            json!({"u_value": 0.3, "areal_heat_capacity": 9000}),
+        ] {
+            for blank in ["Roof S", "Roof N"] {
+                let csv = read("tests/fixtures/building_parts/A_two_rooms_epc.csv")
+                    .lines()
+                    .map(|line| {
+                        if !line.starts_with("Roof ") {
+                            return line.to_string();
+                        }
+                        let line = match heated {
+                            true => line.replace(",TRUE,FALSE,", ",FALSE,FALSE,"),
+                            false => line.to_string(),
+                        };
+                        if line.starts_with(blank) {
+                            with_layers(&line, &blank_layer(), &stored)
+                        } else {
+                            with_layers(&line, &build_up("BuildingElementOpaque", 40.0), &json!({}))
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                assert_eq!(
+                    errors_at(&epc(csv), ""),
+                    [format!("E074 /Zone/Zone 1/BuildingElement/{blank}: {blank}: Layer 2: choose a material.")],
+                    "heated {heated}, {stored}"
+                );
+            }
+        }
+    }
+}
+
+/// A negative fastener value changes the resistance that an existing building's wall, roof and floor
+/// send: it stops the run, and the message names the value.
+#[test]
+fn a_negative_fastener_value_stops_an_existing_building_by_name() {
+    let mut layers = build_up("BuildingElementOpaque", 90.0);
+    layers["annexF_v1"] = json!({"fastenerNf_per_m2": -2.0, "fastenerChi_W_per_m2K": 0.004});
+    for name in ["G main 0", "Main floor", "Ext roof"] {
+        assert_eq!(
+            errors_at(&epc(layered("A_two_rooms_epc", name, &layers, &json!({}))), ""),
+            [format!("E074 /Zone/Zone 1/BuildingElement/{name}: {name}: Fasteners per square metre is below zero. Enter 0 or more, or leave the value blank for no fasteners.")]
+        );
+    }
+}

@@ -5316,12 +5316,12 @@ impl JSONBuilder {
         self.derive_hosted_orientation(&mut sanitized_csv_data);
         // An applied build-up gives its element U, R and heat capacity (`assembly_u_value.rs`).
         // Reported after an existing building's conversion, which reads these rows too.
-        let (derived_from_layers, refused_annex_inputs) =
+        let (derived_from_layers, refused_build_ups) =
             crate::assembly_u_value::derive_assembly_rows(
                 &mut sanitized_csv_data,
                 self.input_contract.areal_heat_capacity,
             );
-        for (zone, name, message) in refused_annex_inputs {
+        for (zone, name, message) in refused_build_ups {
             self.push_non_fatal(
                 "E074",
                 &crate::json_pointer(&["Zone", &zone, "BuildingElement", &name]),
@@ -6715,6 +6715,7 @@ impl JSONBuilder {
             // An element HEMIE cannot hold (the catalogue's unsupported systems) still fails:
             // HEMIE takes no wall next to an unconditioned zone, so it would drop it unsaid.
             let full_zone = |path: &str| path.starts_with("/Zone/");
+            // A build-up refused (E074) is unfinished on any element, also one HEMIE does not read.
             // A loft roof opening is refused before HEMIE: HEMIE refuses only some of them. A roof
             // part the editor could not draw is not a surface HEMIE can take, nor a line in a wall
             // that is not a door (`hemie::walls_in_walls`), nor a dormer on no slope or with its
@@ -6723,7 +6724,8 @@ impl JSONBuilder {
             self.non_fatal_errors.borrow_mut().retain(|e| {
                 matches!(
                     e.code.as_str(),
-                    "E_LOFT_ROOF_OPENING"
+                    "E074"
+                        | "E_LOFT_ROOF_OPENING"
                         | "E_ROOF_PART_NOT_DRAWN"
                         | "E_WALL_IN_WALL"
                         | "E_DORMER_NOT_PLACED"

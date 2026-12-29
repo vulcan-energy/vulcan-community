@@ -3,7 +3,7 @@
 
 import { openNoticeLine, shownValue } from './openNoticeLine';
 import type { Element } from '../geometry/types';
-import { parseVulcanAssemblyV1FromExtraJson } from './assemblyAppliedUi';
+import { ASSEMBLY_SET_ASIDE_KEY, layerWrittenFields, parseVulcanAssemblyV1FromExtraJson } from './assemblyAppliedUi';
 import { cavityHeatFlowDirectionForPitch, resolveAssemblyHeatTransferContext } from './assemblyCavityModel';
 import { fhsMassDistributionFromSuggestion, suggestMassDistributionClass, type FhsMassDistributionClass } from './assemblyMassHeuristic';
 import type { AssemblyLayer, MaterialRow } from './assemblyTypes';
@@ -133,6 +133,10 @@ export function elementAssemblyFabric(
   });
 }
 
+/** True for layers of which one, or its studs, has no material: the library does not have it, or none is chosen yet. */
+export const lacksMaterial = (layers: readonly AssemblyLayer[]): boolean => layers.some((layer) =>
+  layer.kind === 'solid' && (!layer.materialId || !!layer.repeatingBridges?.some((bridge) => !bridge.bridgeMaterialId)));
+
 function finite(value: unknown): number | undefined {
   if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
   if (typeof value !== 'string' || value.trim() === '') return undefined;
@@ -170,9 +174,10 @@ export function elementFullConstructionR(element: FabricElement): number | undef
   return half ? r * 2 : r;
 }
 
-/** The mass distribution class that layers give; a well ventilated cavity ends them. */
-export function layersMassClass(layers: AssemblyLayer[], pitchDeg: number, materialsById: Map<string, MaterialRow>): FhsMassDistributionClass {
-  return fhsMassDistributionFromSuggestion(suggestMassDistributionClass(resolveAssemblyHeatTransferContext(layers, pitchDeg).effectiveLayers, materialsById));
+/** The mass distribution class that layers give; a well ventilated cavity ends them. Undefined where a heat capacity is not known. */
+export function layersMassClass(layers: AssemblyLayer[], pitchDeg: number, materialsById: Map<string, MaterialRow>): FhsMassDistributionClass | undefined {
+  const code = suggestMassDistributionClass(resolveAssemblyHeatTransferContext(layers, pitchDeg).effectiveLayers, materialsById);
+  return code && fhsMassDistributionFromSuggestion(code);
 }
 
 /** The values the layers give an element's HEM input, and the words a notice names them by. */
@@ -206,21 +211,28 @@ export function refitDerivedFabricValues<E extends FabricElement & { id: string;
   for (const element of elements) {
     const extra = element.extra_json;
     if (!extra || typeof extra !== 'object' || Array.isArray(extra)) continue;
-    const fabric = elementAssemblyFabric(element)?.fabric;
-    if (!fabric) continue;
     const record = extra as Record<string, unknown>;
+    // Layers that a typed U-value set aside come back when it is cleared. Until then the element has only the heat capacity
+    // and the class of theirs that it still holds.
+    const isAside = !record.vulcan_assembly_v1;
+    const key = isAside ? ASSEMBLY_SET_ASIDE_KEY : 'vulcan_assembly_v1';
+    const applied = parseVulcanAssemblyV1FromExtraJson({ vulcan_assembly_v1: record[key] });
+    const fabric = elementAssemblyFabric(element, applied)?.fabric;
+    if (!fabric) continue;
+    const held = isAside ? layerWrittenFields(record) : null;
     const next: Record<string, unknown> = { ...record };
     const changes: string[] = [];
-    const write = (key: string, label: string, value: unknown) => {
-      if (record[key] !== undefined && !same(record[key], value)) changes.push(openNoticeLine({ what: `${element.name ?? element.id} ${label}`, before: shownValue(record[key]), after: shownValue(value), why: 'its layers give it' }));
-      next[key] = value;
+    const write = (field: string, label: string, value: unknown) => {
+      if (held && !held.includes(field)) return;
+      if (record[field] !== undefined && !same(record[field], value)) changes.push(openNoticeLine({ what: `${element.name ?? element.id} ${label}`, before: shownValue(record[field]), after: shownValue(value), why: 'its layers give it' }));
+      next[field] = value;
     };
     if (element.type === 'BuildingElementGround') {
-      for (const [key, label, value] of GROUND_VALUES) {
+      for (const [field, label, value] of GROUND_VALUES) {
         const v = value(fabric);
-        if (v !== null) write(key, label, v);
+        if (v !== null) write(field, label, v);
       }
-    } else {
+    } else if (!isAside) {
       // Derived, not stored: dropped, and listed when they differed (the resistance only when the U-value did not).
       write('u_value', 'U-value', fabric.u_value);
       if (changes.length === 0) write('thermal_resistance_construction', 'construction resistance', fabric.thermal_resistance_construction);
@@ -228,30 +240,31 @@ export function refitDerivedFabricValues<E extends FabricElement & { id: string;
       delete next.thermal_resistance_construction;
     }
     const areal = fabric.areal_heat_capacity;
-    const envelope = record.vulcan_assembly_v1 as Record<string, unknown>;
+    const envelope = record[key] as Record<string, unknown>;
     if (areal !== null) {
       const target = arealHeatCapacityWrite(arealHeatCapacity, element.type);
       const value = resolveFabricArealHeatCapacityForElement(areal, target);
       write('areal_heat_capacity', 'areal heat capacity', value);
-      next.vulcan_assembly_v1 = {
+      next[key] = {
         ...envelope,
         arealHeatCapacity_J_m2K: roundToTwoDecimals(areal),
         arealHeatCapacityWrittenToElement_J_m2K: target === 'number' ? value : arealHeatCapacityJPerM2KFromBand(value, target),
       };
     }
-    const applied = parseVulcanAssemblyV1FromExtraJson(record);
     const layers = applied?.assemblySnapshot?.layers;
     const known = materialsById && layers && new Map([...materialsById, ...ownMaterials(layers).map((own) => [own.id, own] as const)]);
-    if (known && applied.massDistributionClass && record.mass_distribution_class === applied.massDistributionClass
+    if (known && applied?.massDistributionClass && (isAside || record.mass_distribution_class === applied.massDistributionClass)
       && layers.every((layer) => layer.kind !== 'solid' || known.has(layer.materialId))) {
       const value = layersMassClass(layers, applied.assemblySnapshot!.pitchDegrees, known);
-      write('mass_distribution_class', 'mass distribution', value);
-      next.vulcan_assembly_v1 = { ...(next.vulcan_assembly_v1 as object), massDistributionClass: value };
+      // Layers that give none leave the class as the element's own, as `givenOnlyFields` has it.
+      if (value) write('mass_distribution_class', 'mass distribution', value);
+      next[key] = { ...(next[key] as object), massDistributionClass: value };
     }
-    const nextEnvelope = next.vulcan_assembly_v1 as Record<string, unknown>;
-    const unchanged = Object.keys({ ...record, ...next }).every((key) => key === 'vulcan_assembly_v1' || same(record[key], next[key]))
+    const nextEnvelope = next[key] as Record<string, unknown>;
+    const unchanged = Object.keys({ ...record, ...next }).every((field) => field === key || same(record[field], next[field]))
       && same(envelope.arealHeatCapacity_J_m2K, nextEnvelope.arealHeatCapacity_J_m2K)
-      && same(envelope.arealHeatCapacityWrittenToElement_J_m2K, nextEnvelope.arealHeatCapacityWrittenToElement_J_m2K);
+      && same(envelope.arealHeatCapacityWrittenToElement_J_m2K, nextEnvelope.arealHeatCapacityWrittenToElement_J_m2K)
+      && envelope.massDistributionClass === nextEnvelope.massDistributionClass;
     if (unchanged) continue;
     changed[element.id] = { ...element, extra_json: next };
     lines.push(...changes);

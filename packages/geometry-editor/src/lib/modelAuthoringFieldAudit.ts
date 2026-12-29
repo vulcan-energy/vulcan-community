@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Home Energy Foundry Limited and contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import type {
-  GeometrySchemaMode,
-  GeometrySchemaNode,
-  GeometrySchemaPort,
+import {
+  targetRules,
+  type GeometrySchemaMode,
+  type GeometrySchemaNode,
+  type GeometrySchemaPort,
 } from '../../../geometry-editor-host/src/schemaPort';
 import {
   resolveFieldPresentation,
@@ -176,6 +177,7 @@ function collectModelAuthoringNumericFields(
   const fields = new Map<string, ModelAuthoringNumericField>();
   // The standard form owns a base field; Advanced Fields renders none of its contents.
   const baseFields = new Set(schemaPort.getBaseFieldsForElementType(configuration.elementType));
+  const hidden = new Set(targetRules(schemaPort, {}).hiddenFields[configuration.elementType] ?? []);
 
   const visitNode = (
     node: GeometrySchemaNode,
@@ -189,6 +191,7 @@ function collectModelAuthoringNumericFields(
     if (resolvedRef) visitNode(resolvedRef, propertyPath, nextStack, depth + 1);
 
     for (const [propertyKey, propertySchema] of childEntries(node.properties)) {
+      if (propertyPath === '' && hidden.has(propertyKey)) continue;
       const nextPath = propertyPath ? `${propertyPath}.${propertyKey}` : propertyKey;
       const refSchema = resolveLocalRef(root, propertySchema.$ref);
       const effectiveSchema = refSchema
@@ -333,17 +336,20 @@ function formatRawCandidate(candidate: FieldUnitCandidate): string {
   return `${candidate.source}:${candidate.raw}=>${candidate.normalized}`;
 }
 
-/** Fields an assessor can reach that show no description, in the format the gap diagnostics use. */
+/**
+ * Fields an assessor can reach that show no description, in the format the gap diagnostics use. An empty text
+ * (`description: ''`) is a decision, not a gap: the label says it all.
+ */
 export function missingDescriptionDiagnostics(
   fields: readonly ModelAuthoringNumericField[],
 ): string[] {
   return fields
-    .flatMap(({ configuration, propertyPath, presentation }) => presentation.description?.trim() ? [] : [[
+    .flatMap(({ configuration, propertyPath, presentation }) => presentation.description?.trim() || presentation.overrideMetadata?.info.description === '' ? [] : [[
       `mode=${configuration.mode}`,
       `type=${configuration.elementType}`,
       `subtype=${configuration.subtype ?? '-'}`,
       `path=${propertyPath}`,
-      `metadata=${presentation.overrideMetadata?.key ?? presentation.schemaInfo?.source ?? '-'}`,
+      `metadata=${presentation.overrideMetadata?.key ?? '-'}`,
     ].join(' ')])
     .sort((a, b) => a.localeCompare(b));
 }
@@ -364,7 +370,7 @@ export function fieldPresentationGapDiagnostics(
           .map((candidate) => candidate.metadataSource)
           .filter((source): source is string => !!source),
         presentation.overrideMetadata?.key,
-        presentation.schemaInfo?.source,
+        presentation.schemaInfo?.jsonPath,
       ].filter((source): source is string => !!source))).join(',') || '-';
       return [
         `mode=${configuration.mode}`,

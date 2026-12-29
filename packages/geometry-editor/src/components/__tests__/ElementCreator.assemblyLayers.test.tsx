@@ -6,6 +6,8 @@
  * shows read-only as the layers' result (a typed U-value is the U-value method's).
  */
 import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import React from 'react';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import coreSchema from '../../../../../data/schemas/core-input.schema.json';
@@ -24,7 +26,7 @@ const library = vi.hoisted(() => {
     materialCategories: [],
   };
 });
-vi.mock('../../lib/assemblyLibrary', () => ({ loadBundledAssemblyLibrary: vi.fn(async () => library), upsertUserAssembly: vi.fn() }));
+vi.mock('../../lib/assemblyLibrary', async (original) => ({ ...(await original<object>()), loadBundledAssemblyLibrary: vi.fn(async () => library), upsertUserAssembly: vi.fn() }));
 
 import { canonicalGeometrySchemaPort, configureGeometrySchemaAssetSource, resetGeometrySchemaAssetsForTests } from '../../lib/geometrySchemaPort';
 import { GeometryEditorServicePortsProvider } from '../../../../geometry-editor-host/src/editorServicePorts';
@@ -32,10 +34,15 @@ import { unavailableGeometryWorkspaceResourcePort } from '../../../../geometry-e
 import { emptyGeometryInspectorContributions } from '../../../../geometry-editor-host/src/inspectorContributions';
 import { createGeometryStore, GeometryStoreProvider, type GeometryStoreApi } from '../../stores/geometryStore';
 import type { Element } from '../../geometry/types';
+import { parseCsvToGeometry } from '../../geometry/io/parseCsvToGeometry';
 import { ElementCreator } from '../ElementCreator';
 import { computePatchFromSavedAssembly } from '../../lib/multiSelectAssemblyApply';
+import { ownMaterial } from '../../lib/assemblyUserLibrary';
+import { replaceMaterial } from '../../lib/ownMaterialChange';
+import { ASSEMBLY_SET_ASIDE_KEY, layersRemovedPatch } from '../../lib/assemblyAppliedUi';
 import { PRESET_ID_KEY } from '../../lib/fabricPreset';
 import { elementFabricU } from '../../lib/assemblyFabric';
+import { SUSPENDED_GROUND_DEFAULT_HEIGHT_UPPER_SURFACE_M } from '../../geometry/constants';
 import { registerFakeAssemblyFabric } from '../../lib/__tests__/fakeAssemblyFabric';
 
 beforeAll(async () => {
@@ -57,26 +64,47 @@ const buildUp = (insulationM: number): AssemblyExample => ({
 });
 const applied = (insulationM: number) => computePatchFromSavedAssembly(buildUp(insulationM), lib, 'BuildingElementOpaque', 90);
 
-function openWall(): GeometryStoreApi {
-  const wall = {
-    id: 'w', type: 'BuildingElementOpaque', name: 'Wall (S)', zoneId: 'z', floorId: '0', pitch: 90, orientation360: 180,
-    width: 4, height: 2.4, area: 9.6, coordinates: [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }],
-    extra_json: applied(0.15).patch,
-  } as unknown as Element;
-  const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: canonicalGeometrySchemaPort });
-  store.setState({
-    elementsById: { w: wall }, elementIds: ['w'], defaultsLoading: false,
-    zones: [{ id: 'z', name: 'Zone', floorArea: 20, height: 2.4 }],
-  } as never);
+function renderPanel(store: GeometryStoreApi, id: string) {
   render(
     <GeometryEditorServicePortsProvider schemaPort={canonicalGeometrySchemaPort} workspaceResourcePort={unavailableGeometryWorkspaceResourcePort}>
       <GeometryStoreProvider store={store}>
-        <ElementCreator selection={{ type: 'element', id: 'w' } as never} setSelection={vi.fn()} useCard={false}
+        <ElementCreator selection={{ type: 'element', id } as never} setSelection={vi.fn()} useCard={false}
           inspectorContributions={emptyGeometryInspectorContributions} />
       </GeometryStoreProvider>
     </GeometryEditorServicePortsProvider>,
   );
+}
+
+function openWall({ extra_json = applied(0.15).patch, library: bundledAssemblyLibrary = lib, other = {} } = {}): GeometryStoreApi {
+  const wall = {
+    id: 'w', type: 'BuildingElementOpaque', name: 'Wall (S)', zoneId: 'z', floorId: '0', pitch: 90, orientation360: 180,
+    width: 4, height: 2.4, area: 9.6, coordinates: [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }],
+    extra_json, ...other,
+  } as unknown as Element;
+  const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: canonicalGeometrySchemaPort });
+  store.setState({
+    elementsById: { w: wall }, elementIds: ['w'], defaultsLoading: false, bundledAssemblyLibrary,
+    zones: [{ id: 'z', name: 'Zone', floorArea: 20, height: 2.4 }],
+  } as never);
+  renderPanel(store, 'w');
   return store;
+}
+
+/** A roof with a dormer on it (`bungalow_flat_dormer.csv`), whose front wall has one layer: in the dormer's own values, or on the wall alone. */
+async function openDormer(inOverride: boolean, typed?: object): Promise<{ store: GeometryStoreApi; frontWall: () => Record<string, unknown> }> {
+  const drawing = parseCsvToGeometry(readFileSync(join(import.meta.dirname, '../../geometry/__fixtures__/roofs/bungalow_vault_dormer.csv'), 'utf8'));
+  const one = computePatchFromSavedAssembly({ ...buildUp(0.15), layers: buildUp(0.15).layers.slice(0, 1) }, lib, 'BuildingElementOpaque', 90).patch;
+  const values = typed ? { ...typed, [ASSEMBLY_SET_ASIDE_KEY]: one.vulcan_assembly_v1 } : one;
+  const isFront = (e: Element) => e.name === 'Roof 1 Wall (S) slope Dormer Front Wall';
+  const elements = (drawing.elements as Element[]).map((e) => {
+    const bundle = e.extra_json?.dormer_bundle as { thermal_overrides?: object } | undefined;
+    return { ...e, extra_json: { ...e.extra_json, ...(isFront(e) ? values : {}),
+      ...(inOverride && bundle ? { dormer_bundle: { ...bundle, thermal_overrides: { ...bundle.thermal_overrides, front_wall: values } } } : {}) } } as Element;
+  });
+  const store = createGeometryStore({ defaultDefaultsPath: null, schemaPort: canonicalGeometrySchemaPort });
+  store.setState({ zones: drawing.zones, elementsById: Object.fromEntries(elements.map((e) => [e.id, e])), elementIds: elements.map((e) => e.id), defaultsLoading: false, bundledAssemblyLibrary: lib } as never);
+  renderPanel(store, elements.find(isFront)!.id);
+  return { store, frontWall: () => Object.values(store.getState().elementsById).find(isFront)!.extra_json as Record<string, unknown> };
 }
 
 const extra = (store: GeometryStoreApi) => store.getState().elementsById.w!.extra_json as Record<string, unknown>;
@@ -113,6 +141,146 @@ describe('element panel layers', () => {
     act(() => store.getState().undo());
     expect(thickness(store)).toBe(0.15);
     await waitFor(() => expect(screen.getByLabelText('Layer 1 thickness (mm)')).toHaveValue('150'));
+  });
+
+  const removeLayer = (name: string) => {
+    fireEvent.click(screen.getByRole('button', { name }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove layer' }));
+  };
+  const open = async (props: Parameters<typeof openWall>[0]) => {
+    const store = openWall(props);
+    await screen.findByRole('button', { name: 'Insulation' });
+    act(() => store.getState().saveToHistory('opened'));
+    return store;
+  };
+  const layerIds = (store: GeometryStoreApi) =>
+    (extra(store).vulcan_assembly_v1 as { assemblySnapshot: { layers: { materialId?: string }[] } }).assemblySnapshot.layers.map((layer) => layer.materialId);
+  const isStated = (store: GeometryStoreApi) => Object.entries(extra(store)).filter(([, value]) => value !== undefined).map(([key]) => key).sort();
+
+  it('layers that are all removed stay removed, with each value that they gave, and Undo brings them back', async () => {
+    const store = await open({});
+    removeLayer('Insulation');
+    removeLayer('Brick');
+    expect(isStated(store)).toEqual([]);
+    // The panel stays on Layers, for the next one.
+    expect(screen.getByRole('button', { name: 'Add a layer at the inside' })).toBeInTheDocument();
+    act(() => store.getState().saveToHistory('removed'));
+    act(() => store.getState().undo());
+    expect(layerIds(store)).toEqual(['insulation', 'brick']);
+    // As a model that opens has it: the heat capacity is a band.
+    expect(extra(store)).toMatchObject({ areal_heat_capacity: 'Heavy' });
+    removeLayer('Insulation');
+    removeLayer('Brick');
+    expect(isStated(store)).toEqual([]);
+  });
+
+  it('what the assessor typed stays when the layers go: a heat capacity they did not give, and a U-value over layers set aside', async () => {
+    const { density_kg_m3: _, ...light } = lib.materialsById.get('insulation')!;
+    const own = { ...lib, materialsById: new Map([['insulation', light]]) } as unknown as typeof lib;
+    const one = { ...buildUp(0.15), layers: buildUp(0.15).layers.slice(0, 1) };
+    const { patch } = computePatchFromSavedAssembly(one, own, 'BuildingElementOpaque', 90);
+    let store = await open({ extra_json: { ...patch, areal_heat_capacity: 75000 }, library: own });
+    removeLayer('Insulation');
+    expect(extra(store)).toMatchObject({ areal_heat_capacity: 75000 });
+    expect(extra(store).vulcan_assembly_v1).toBeUndefined();
+    cleanup();
+    const { vulcan_assembly_v1: aside } = patch;
+    store = openWall({ extra_json: { u_value: 0.2, [ASSEMBLY_SET_ASIDE_KEY]: aside }, library: own });
+    fireEvent.click(within(await screen.findByRole('group', { name: 'Thermal values from' })).getByRole('button', { name: 'Layers' }));
+    await screen.findByRole('button', { name: 'Insulation' });
+    removeLayer('Insulation');
+    expect(isStated(store)).toEqual([]);
+  });
+
+  it.each([true, false])('the only layer of a part of a dormer stays removed (in the values of the dormer: %s)', async (inOverride) => {
+    const { frontWall } = await openDormer(inOverride);
+    fireEvent.click(await screen.findByRole('button', { name: 'Front' }));
+    await screen.findByRole('button', { name: 'Insulation' });
+    expect(frontWall().vulcan_assembly_v1).toBeDefined();
+    removeLayer('Insulation');
+    expect(frontWall().vulcan_assembly_v1).toBeUndefined();
+  });
+
+  it('the layers aside under the typed U-value of a part of a dormer stay removed, and the U-value stays', async () => {
+    const { frontWall } = await openDormer(true, { u_value: 0.2 });
+    fireEvent.click(await screen.findByRole('button', { name: 'Front' }));
+    await screen.findByRole('button', { name: 'Insulation' });
+    removeLayer('Insulation');
+    expect(frontWall()).toMatchObject({ u_value: 0.2 });
+    expect(frontWall()).not.toHaveProperty(ASSEMBLY_SET_ASIDE_KEY);
+  });
+
+  it('the layers of a suspended floor take their resistances and the void height with them', () => {
+    const [insulation, brick] = buildUp(0.15).layers;
+    const { patch } = computePatchFromSavedAssembly(
+      { ...buildUp(0.15), layers: [brick!, { kind: 'cavity', ventilation: 'well_ventilated', gap_thickness_m: 0.3, surface_emissivity: 'high' }, insulation!] },
+      lib, 'BuildingElementGround', 180, { groundFloorType: 'Suspended_floor' });
+    expect(patch).toMatchObject({ height_upper_surface: 0.3, thermal_resist_insul: 3.75 });
+    const left = { ...patch, psi_wall_floor_junc: 0.1, ...layersRemovedPatch(patch) };
+    expect(JSON.parse(JSON.stringify(left))).toEqual({ psi_wall_floor_junc: 0.1 });
+  });
+
+  it('a removed void takes its height from the floor, and a typed height stays', async () => {
+    const [insulation, brick] = buildUp(0.15).layers;
+    const { patch } = computePatchFromSavedAssembly(
+      { ...buildUp(0.15), layers: [brick!, { kind: 'cavity', ventilation: 'well_ventilated', gap_thickness_m: 0.3, surface_emissivity: 'high' }, insulation!] },
+      lib, 'BuildingElementGround', 180, { groundFloorType: 'Suspended_floor' });
+    const FLOOR = { type: 'BuildingElementGround', floor_type: 'Suspended_floor', pitch: 180, coordinates: [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }, { x: 4, y: 4, z: 0 }, { x: 0, y: 4, z: 0 }] };
+    // With no height, the floor has the default.
+    for (const [height, left] of [[0.3, SUSPENDED_GROUND_DEFAULT_HEIGHT_UPPER_SURFACE_M], [0.45, 0.45]]) {
+      const store = await open({ extra_json: { ...patch, height_upper_surface: height }, other: FLOOR });
+      fireEvent.click(screen.getByRole('button', { name: /air gap|cavity/i }));
+      fireEvent.click(screen.getByRole('button', { name: 'Remove layer' }));
+      expect(extra(store).vulcan_assembly_v1).toBeDefined();
+      expect(extra(store).height_upper_surface).toBe(left);
+      cleanup();
+    }
+  });
+
+  it('a removal stays also where what is left gives no U-value, and the wall then has none', async () => {
+    const row: AssemblyExample = { ...buildUp(0.15), layers: [buildUp(0.15).layers[0]!, { kind: 'cavity', ventilation: 'well_ventilated', gap_thickness_m: 0.05, surface_emissivity: 'high' }, buildUp(0.15).layers[1]!] };
+    const store = await open({ extra_json: computePatchFromSavedAssembly(row, lib, 'BuildingElementOpaque', 90).patch });
+    removeLayer('Insulation');
+    expect(layerIds(store)).toEqual([undefined, 'brick']);
+    expect(extra(store)).not.toHaveProperty('u_value', expect.anything());
+    expect(elementFabricU(store.getState().elementsById.w!)).toBeUndefined();
+  });
+
+  /** The wall with a layer of an own material, and what changes that material as the list does. */
+  const openWithOwn = async () => {
+    const hemp = ownMaterial({ name: 'Hemp', lambda_W_mK: 0.05 });
+    const better = ownMaterial({ name: 'Hemp board', lambda_W_mK: 0.02 });
+    const own = { ...lib, materialsById: new Map(lib.materialsById).set(hemp.id, hemp) } as typeof lib;
+    const row = { ...buildUp(0.15), layers: [{ kind: 'solid' as const, materialId: hemp.id, thickness_m: 0.15 }, buildUp(0.15).layers[1]!] };
+    const store = openWall({ extra_json: computePatchFromSavedAssembly(row, own, 'BuildingElementOpaque', 90).patch, library: own });
+    await screen.findByRole('button', { name: 'Hemp' });
+    const change = () => act(() => replaceMaterial({ store, port: unavailableGeometryWorkspaceResourcePort, schemaPort: canonicalGeometrySchemaPort }, hemp, better, ''));
+    return { store, change, hemp, better };
+  };
+
+  it('a change of an own material is in the open panel, and a layer with no material yet stays', async () => {
+    const { store, change, better } = await openWithOwn();
+    fireEvent.click(screen.getByRole('button', { name: 'Add a layer at the inside' }));
+    expect(screen.getByLabelText('Layer 1 thickness (mm)')).toBeInTheDocument();
+    change();
+    expect(screen.getByRole('button', { name: 'Hemp board' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Layer 3 thickness (mm)')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Hemp' })).not.toBeInTheDocument();
+    // The layers that a U-value sets aside are those of now.
+    fireEvent.click(within(screen.getByRole('group', { name: 'Thermal values from' })).getByRole('button', { name: 'U-value' }));
+    expect(JSON.stringify(extra(store)[ASSEMBLY_SET_ASIDE_KEY])).toContain(better.id);
+  });
+
+  it('a stud with a material and no numbers yet has the material of now', async () => {
+    const { store, change, hemp, better } = await openWithOwn();
+    fireEvent.click(screen.getByRole('button', { name: 'Brick' }));
+    fireEvent.click(screen.getByRole('button', { name: '+ Rafters or studs' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Layer 2 rafters or studs material' }));
+    fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: /^Hemp/ }));
+    change();
+    fireEvent.change(screen.getByLabelText('Layer 2 framing fraction'), { target: { value: '0.1' } });
+    expect(JSON.stringify(extra(store))).toContain(`"bridgeMaterialId":"${better.id}"`);
+    expect(JSON.stringify(extra(store))).not.toContain(hemp.id);
   });
 
   it('the element\'s More holds the fasteners', async () => {

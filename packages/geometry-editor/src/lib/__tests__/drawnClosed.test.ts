@@ -208,6 +208,9 @@ const OPEN_AS_DRAWN: Record<string, Record<string, number>> = {
   'the file draws no roof over the upper storey, or none over a flat that has a home over it': {
     'rooms_per_part/extension_room': 4, 'rooms_per_part/lean_to_hip_ends': 4, 'rooms_per_part/lean_to_hip_ends_meeting': 4, 'floor_over/ground_floor_flat': 6,
   },
+  'the upper walls stand 80 mm inside the lower ones, with no roof on that ledge, and none over a flat that has a home over it': {
+    'floor_over/upper_walls_set_in_80_mm': 12,
+  },
   'no roof over the upper storey, and the lean-to runs past the house or its steps, so its high side meets no wall there': {
     'rooms_per_part/lean_to_around_the_corner': 9, 'rooms_per_part/lean_to_past_the_house': 7, 'rooms_per_part/lean_to_stepped_eaves': 8, 'rooms_per_part/lean_to_stepped_eaves_loft': 9,
     'rooms_per_part/lean_to_step_200_mm': 12, 'rooms_per_part/lean_to_step_500_mm': 12, 'rooms_per_part/lean_to_two_steps_at_229_degrees': 12,

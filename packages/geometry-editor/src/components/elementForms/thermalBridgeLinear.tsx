@@ -309,7 +309,6 @@ export const thermalBridgeLinearFormModule: ElementFormModule<ThermalBridgeLinea
               : mode === 'slope'
                 ? 'Actual slope length (m):'
                 : 'Plan length (m):',
-          lengthReadOnlyWhenVertical: false,
           zRefKeys: ['tb_z0', 'tb_z1'],
           showActualLengthWhenSlope: false,
         })}

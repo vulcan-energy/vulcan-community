@@ -27,8 +27,6 @@ import { fakeWindowOpenArea } from './fakeWindowOpenArea';
 
 // The writer before the step fix: its saves open with the fix.
 const EARLIER_WRITER = OPEN_FIXES.partFloorZoneOnOpen.fixedInWriter - 1;
-// The writer before the fix that fits a roof again on the stepped walls.
-const ROOFS_EARLIER_WRITER = OPEN_FIXES.steppedWallRoofsOnOpen.fixedInWriter - 1;
 
 // The floor zone the store reads (0.25 m, the converter's).
 registerFakeFabricPresets();
@@ -225,7 +223,7 @@ describe('a wall the storey above is over in part', () => {
 
     // An earlier editor's roof over the extension, on 'G W' whole at 2.9 m: its eaves at 2.9 m. `saved`: what the
     // file states for the roof, over its parameters.
-    const roofOnWholeWall = (saved: Partial<RoofParameters> = {}) => earlier(2.9, ROOFS_EARLIER_WRITER, firstFloor(2.65), (store) => {
+    const roofOnWholeWall = (saved: Partial<RoofParameters> = {}) => earlier(2.9, EARLIER_WRITER, firstFloor(2.65), (store) => {
       const ext = ['Ext E', 'Ext N'].map((name) => named(store, name));
       store.getState().writeAs('derived', () => { for (const w of ext) store.getState().updateElement(w.id, { height: 2.9 } as Partial<Element>); });
       const drawnRoof = drawRoofPart(store.getState(), { level: 0, at: { x: 2, y: 7.5 } } as RoofParameters);
@@ -239,7 +237,6 @@ describe('a wall the storey above is over in part', () => {
 
     it('runs both stepped-top fixes on a file the writer before them saved, and not the one-slope room fix that writer had', () => {
       const writer = OPEN_FIXES.partFloorZoneOnOpen.fixedInWriter - 1;
-      expect(writer).toBe(OPEN_FIXES.steppedWallRoofsOnOpen.fixedInWriter - 1);
       expect(writer).toBe(OPEN_FIXES.oneSlopeRoomsOnOpen.fixedInWriter);
       expect([openFixDue('partFloorZoneOnOpen', writer), openFixDue('steppedWallRoofsOnOpen', writer), openFixDue('oneSlopeRoomsOnOpen', writer)]).toEqual([true, true, false]);
     });

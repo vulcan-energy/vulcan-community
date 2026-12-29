@@ -712,7 +712,6 @@ describe('advanced control label resolution falls back to the provider schema po
     jsonPath: '#/properties/field',
     parentKeys: [],
     param: { type: 'string' },
-    source: 'schema',
   };
 
   function describedPort(findParameter: GeometrySchemaPort['findParameter']): GeometrySchemaPort {
@@ -805,7 +804,6 @@ describe('R4.6b-2: the window-part midpoint presentation follows the same port a
     jsonPath: '#/$defs/WindowPart/properties/mid_height_air_flow_path',
     parentKeys: [],
     param: { type: 'number', units: 'm' },
-    source: 'schema',
   };
 
   /** Answers only for the ITEM field, so a hit proves WHICH of the two resolutions asked. */

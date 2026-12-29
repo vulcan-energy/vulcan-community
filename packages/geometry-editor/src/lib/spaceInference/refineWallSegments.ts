@@ -128,12 +128,19 @@ export function refineWallSegments(raw: WallSegment2D[], eps: number): RawSeg[] 
     orientRawSeg({ ax: s.a.x, ay: s.a.y, bx: s.b.x, by: s.b.y }),
   );
   const refined: RawSeg[] = [];
+  // What a segment can touch. `segmentIntersectionPoints` takes a point past an end by `eps` of the length.
+  const boxes = base.map(({ ax, ay, bx, by }) => {
+    const reach = eps * (1 + Math.hypot(bx - ax, by - ay));
+    return { minX: Math.min(ax, bx) - reach, maxX: Math.max(ax, bx) + reach, minY: Math.min(ay, by) - reach, maxY: Math.max(ay, by) + reach };
+  });
 
   for (let i = 0; i < n; i++) {
     const s = base[i];
     const pts: PlanarPoint2[] = [];
     for (let j = 0; j < n; j++) {
       if (i === j) continue;
+      const [p1, p2] = [boxes[i], boxes[j]];
+      if (p1.minX > p2.maxX || p2.minX > p1.maxX || p1.minY > p2.maxY || p2.minY > p1.maxY) continue;
       for (const p of segmentIntersectionPoints(s, base[j], eps)) {
         pts.push(p);
       }

@@ -38,15 +38,15 @@ HEMIE_construction_sheltered_wall,"{""wall_construction_type"":""timber frame""}
 
 Zone,,,,,,,
 Name,Type,volume,floor_area,height,simplified thermal bridging,livingroom_area,restofdwelling_area
-Zone 1,Zone,,,,FALSE,13.74,41.23
+Zone 1,Zone,,,,FALSE,13.29,39.88
 
 Exposed Elements,,,,,,,,,,,,,
 Name,Zone,Type,area,pitch,width,height,orientation360,base_height,is_unheated_pitched_roof,is_external_door,parent_element,coords,extra_json
 Wall 0-1,Zone 1,BuildingElementOpaque,16.51,90,10.4,2.4,180,0.15,FALSE,FALSE,,"-5.598,-1.689,0.000|4.802,-1.689,0.000","{}"
-Wall 0-2,Zone 1,BuildingElementOpaque,4.12,90,1.715,2.4,90,0.15,FALSE,FALSE,,"4.802,0.596,0.000|4.802,2.311,0.000","{}"
+Wall 0-2,Zone 1,BuildingElementOpaque,4.08,90,1.7,2.4,90,0.15,FALSE,FALSE,,"4.802,0.611,0.000|4.802,2.311,0.000","{}"
 Wall 0-4,Zone 1,BuildingElementOpaque,2.69,90,1.121,2.4,282,0.15,FALSE,FALSE,,"1.202,2.311,0.000|0.960,1.217,0.000","{}"
 Wall 0-5,Zone 1,BuildingElementOpaque,11.3,90,6.559,2.4,0,0.15,FALSE,FALSE,,"0.960,1.217,0.000|-5.598,1.211,0.000","{}"
-Extension 1 Wall 0-6,Zone 1,BuildingElementOpaque,4.52,90,2.285,2.4,90,0.15,FALSE,FALSE,,"8.609,-1.689,0.000|8.609,0.596,0.000","{""age_band"":""F"",""retrofit_insulation"":true,""wall_construction_type"":""cavity""}"
+Extension 1 Wall 0-6,Zone 1,BuildingElementOpaque,4.55,90,2.3,2.4,90,0.15,FALSE,FALSE,,"7.802,-1.689,0.000|7.802,0.611,0.000","{""age_band"":""F"",""retrofit_insulation"":true,""wall_construction_type"":""cavity""}"
 Door 1,Zone 1,BuildingElementOpaque,1.85,90,0.9,2.056,180,0.15,FALSE,TRUE,Wall 0-1,"3.319,-1.689,0.000|4.219,-1.689,0.000","{""is_front_door"":true}"
 Roof 1,Zone 1,BuildingElementOpaque,,,,,,,,FALSE,,,"{""hemie_bundle"":{""bundle_id"":""roof-1"",""bundle_name"":""Roof 1"",""kind"":""roof"",""parameters"":{""at"":{""x"":-0.398,""y"":0.311},""edges"":{""Extension 1 Wall 0-6"":""gable"",""Party Extension 1 Wall 0-8"":""eaves"",""Wall 0-1"":""eaves"",""Wall 0-2"":""eaves"",""Wall 0-4"":""gable"",""Wall 0-5"":""eaves""},""kneeWallHeight"":1.79,""level"":0,""maxCeilingHeight"":2.28,""memberFabric"":{""byFloor"":{""Extension 1 Floor"":{""loft"":{""age_band"":""F"",""insulation_location"":""unknown""}}},""loft"":{""insulation_location"":""at_joists"",""insulation_thickness"":270.0},""over"":{""insulation_location"":""at_joists"",""insulation_thickness"":270.0},""void"":{""insulation_location"":""at_joists"",""insulation_thickness"":270.0}},""pitchChoice"":40.0,""roomAt"":{""x"":-0.398,""y"":-0.237},""roomFloor"":12.0,""roomWalls"":""set-in"",""roomWidth"":1.16,""use"":""room""},""role"":""slope:Wall 0-1""}}"
 
@@ -56,22 +56,22 @@ Window 2,Zone 1,BuildingElementTransparent,1.65,90,1.5,1.1,180,1.05,Wall 0-1,,,,
 Window 3,Zone 1,BuildingElementTransparent,1.65,90,1.5,1.1,180,1.05,Wall 0-1,,,,,"-0.848,-1.689,0.000|0.652,-1.689,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
 Window 4,Zone 1,BuildingElementTransparent,1.65,90,1.5,1.1,180,1.05,Wall 0-1,,,,,"-2.932,-1.689,0.000|-1.431,-1.689,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
 Window 5,Zone 1,BuildingElementTransparent,1.65,90,1.5,1.1,180,1.05,Wall 0-1,,,,,"-5.015,-1.689,0.000|-3.515,-1.689,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
-Window 6,Zone 1,BuildingElementTransparent,0.965,90,0.877,1.1,90,1.05,Extension 1 Wall 0-6,,,,,"8.609,-0.985,0.000|8.609,-0.108,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
+Window 6,Zone 1,BuildingElementTransparent,0.965,90,0.877,1.1,90,1.05,Extension 1 Wall 0-6,,,,,"7.802,-0.978,0.000|7.802,-0.100,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
 Window 7,Zone 1,BuildingElementTransparent,1.478,90,1.343,1.1,0,1.05,Wall 0-5,,,,,"0.328,1.216,0.000|-1.015,1.215,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
 Window 8,Zone 1,BuildingElementTransparent,1.478,90,1.343,1.1,0,1.05,Wall 0-5,,,,,"-1.647,1.215,0.000|-2.991,1.213,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
 Window 9,Zone 1,BuildingElementTransparent,1.478,90,1.343,1.1,0,1.05,Wall 0-5,,,,,"-3.623,1.213,0.000|-4.966,1.212,0.000","{""window_sections"":[{""window_type"":""closed""}]}"
 
 Ground Elements,,,,,,,,,,,,,,
 Name,Zone,Type,area,total_area,width,height,perimeter,floor_type,depth_basement_floor,thickness_walls,base_height,parent_element,coords,extra_json
-Floor,Zone 1,BuildingElementGround,34.27,,,,19.794,Suspended_floor,,0.3,,,"-5.598,1.211,0.000|-5.598,-1.689,0.000|4.802,-1.689,0.000|4.802,0.596,0.000|4.802,2.311,0.000|1.202,2.311,0.000|0.960,1.217,0.000","{""height_upper_surface"":0.15}"
-Extension 1 Floor,Zone 1,BuildingElementGround,8.7,,,,2.285,Slab_no_edge_insulation,,0.25,0.15,,"8.609,-1.689,0.000|8.609,0.596,0.000|4.802,0.596,0.000|4.802,-1.689,0.000","{""age_band"":""F""}"
+Floor,Zone 1,BuildingElementGround,34.27,,,,19.779,Suspended_floor,,0.3,,,"-5.598,1.211,0.000|-5.598,-1.689,0.000|4.802,-1.689,0.000|4.802,0.611,0.000|4.802,2.311,0.000|1.202,2.311,0.000|0.960,1.217,0.000","{""height_upper_surface"":0.15}"
+Extension 1 Floor,Zone 1,BuildingElementGround,6.9,,,,2.3,Slab_no_edge_insulation,,0.25,0.15,,"7.802,-1.689,0.000|7.802,0.611,0.000|4.802,0.611,0.000|4.802,-1.689,0.000","{""age_band"":""F""}"
 
 Non-Exposed Elements,,,,,,,,,,
 Name,Zone,Type,area,pitch,width,height,base_height,parent_element,coords,extra_json
 Party Wall 0-0,Zone 1,BuildingElementPartyWall,6.96,90,2.9,2.4,,,"-5.598,1.211,0.000|-5.598,-1.689,0.000","{""party_wall_cavity_type"":""unfilled_unsealed""}"
 Party Wall 0-3,Zone 1,BuildingElementPartyWall,8.64,90,3.6,2.4,,,"4.802,2.311,0.000|1.202,2.311,0.000","{""party_wall_cavity_type"":""unfilled_unsealed""}"
-Party Extension 1 Wall 0-7,Zone 1,BuildingElementPartyWall,9.138,90,3.808,2.4,,,"8.609,0.596,0.000|4.802,0.596,0.000","{""age_band"":""F""}"
-Party Extension 1 Wall 0-8,Zone 1,BuildingElementPartyWall,9.138,90,3.808,2.4,,,"4.802,-1.689,0.000|8.609,-1.689,0.000","{""age_band"":""F""}"
+Party Extension 1 Wall 0-7,Zone 1,BuildingElementPartyWall,7.2,90,3,2.4,,,"7.802,0.611,0.000|4.802,0.611,0.000","{""age_band"":""F""}"
+Party Extension 1 Wall 0-8,Zone 1,BuildingElementPartyWall,7.2,90,3,2.4,,,"4.802,-1.689,0.000|7.802,-1.689,0.000","{""age_band"":""F""}"
 
 Wet Emitters,,,,,,,,,,
 Name,Zone,Type,subcategory,area,unit_number,base_height,coords,extra_json,space_heat_system

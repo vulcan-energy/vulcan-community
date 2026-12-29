@@ -559,7 +559,7 @@ describe('an empty height', () => {
     const messages = (height: number | undefined) => validateElementCore(wall(height), {
       schemaPort: unavailableGeometrySchemaPort, elementsById: {}, floors: [], globalOrientationOffset: 0,
     }).issues.filter((issue) => issue.fieldKey === 'height').map((issue) => issue.message);
-    expect(messages(undefined)).toEqual(['Wall (BuildingElementOpaque): Enter a height.']);
+    expect(messages(undefined)).toEqual(['Wall (BuildingElementOpaque): Enter the height.']);
     expect(messages(0)).toEqual(['Wall (BuildingElementOpaque): Height must be more than 0.']);
   });
 });
@@ -600,17 +600,21 @@ describe('a value far outside what a home has', () => {
   });
 
   it('warns on an own material that is no metal with the λ of one', () => {
-    const warnings = (lambda_W_mK: number, start: number) => validateElementCore({
-      id: 'w', name: 'Wall', zoneId: 'zone-1', type: 'BuildingElementOpaque', width: 4, height: 2.4, area: 9.6, pitch: 90,
+    const warnings = (lambda_W_mK: number, density_kg_m3?: number, type = 'BuildingElementOpaque') => validateElementCore({
+      id: 'w', name: 'Wall', zoneId: 'zone-1', type, width: 4, height: 2.4, area: 9.6, pitch: 90,
       parent_element: null, coordinates: [{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }],
       extra_json: { vulcan_assembly_v1: { schemaVersion: 1, assemblyId: 'a', appliedAt: '2026-12-27', assemblySnapshot: { layers: [{
-        kind: 'solid', materialId: 'user:mat:1', thickness_m: 0.1, material_name: 'Wood fibre', lambda_W_mK, material_base: { id: 'mat.x', lambda_W_mK: start },
+        kind: 'solid', materialId: 'user:mat:1', thickness_m: 0.1, material_name: 'Wood fibre', lambda_W_mK, density_kg_m3,
       }] } } },
     } as unknown as Element, {
       schemaPort: unavailableGeometrySchemaPort, elementsById: {}, floors: [], globalOrientationOffset: 0,
     }).warnings.filter((issue) => issue.fieldKey === 'vulcan_assembly_v1').map((issue) => issue.message);
-    expect(warnings(40, 0.035)).toEqual(['Wall (BuildingElementOpaque): The thermal conductivity of Wood fibre is 40 W/m·K, which is that of a metal. Check the thermal conductivity.']);
-    expect(warnings(0.04, 0.035)).toEqual([]);
-    expect(warnings(40, 50)).toEqual([]);
+    expect(warnings(40, 160)).toEqual(['Wall (BuildingElementOpaque): The thermal conductivity of Wood fibre is 40 W/m·K, which is that of a metal. Check the thermal conductivity: open the layer and click Edit. Enter the density of a metal there.']);
+    expect(warnings(40)).toHaveLength(1);
+    expect(warnings(40, 160, 'BuildingElementPartyWall')).toHaveLength(1);
+    expect(warnings(0.04, 160)).toEqual([]);
+    // Granite, 2.9 typed as 29; aluminium.
+    expect(warnings(29, 2650)).toHaveLength(1);
+    expect(warnings(160, 2700)).toEqual([]);
   });
 });

@@ -46,6 +46,7 @@ import {
 } from '../../lib/windowOpenings';
 import { classifyOpaqueFabricVariantFromElement } from '../../lib/opaqueFabricVariant';
 import type { SchemaNode } from '../../lib/schemaTypes';
+import { existingBuildingPipeLimits } from '../../lib/schemaUtils';
 import type {
   Element,
   Zone,
@@ -114,6 +115,7 @@ import { deriveFromHostRoof, findOverlappedRoofId, hostSurface, isOpeningWithinW
 import {
   getAreaBasedElementExportGeometry,
   getElementEffectiveArea,
+  openingsCoverElement,
   getOpeningAboveStoreyCeiling,
   getWallAboveStoreyCeiling,
   type WallAboveStoreyCeiling,
@@ -137,12 +139,14 @@ import { type CylinderSizing, type HeatingSizing, type HeatSourceSizing, type Sy
 import { fmtFlow, subjectOf } from '../../lib/heatingSizingView';
 import { getEffectiveLinearPsiFromWorkspaceSparseMap } from '../../lib/junctionPsiDefaultsCsv';
 import { getPApportionedLinearPsiForEditor } from '../thermalBridge/linearTbPsi';
+import { lacksMaterial } from '../../lib/assemblyFabric';
 import { AREAL_HEAT_CAPACITY_CLASSES, arealHeatCapacityWrite, computeOpaqueUAndTotals, matchesArealHeatCapacityClass, uValueAboveSurfaceResistancesMessage } from '../../lib/assemblyCalculator';
 import { effectiveFabricDisplayValues } from '../../lib/multiSelectAssemblyApply';
 import { withStatedIsHeatNetwork } from '../../lib/systemSchemaFlatten';
 import { ownMaterials } from '../../lib/assemblyUserLibrary';
 import { layerWrittenFields, parseVulcanAssemblyV1FromExtraJson, TYPED_AREAL_HEAT_CAPACITY_KEY } from '../../lib/assemblyAppliedUi';
 import { roundToTwoDecimals, isVerticalPitch, pitchFacing } from '../constants';
+import { missingRiseMessage } from '../../lib/serviceLineDrawModes';
 import { thermalBridgeLinearHasPositiveRun } from '../../lib/thermalBridgeLinearGeometry';
 import { elementBaseElevationMForTb } from '../../lib/geometry3dMapper';
 import { isBasementGroundElement } from '../../lib/basementGeometry';
@@ -1358,6 +1362,8 @@ const WALL_HEIGHT_CHECK_M = 10;
 const U_VALUE_CHECK = 7;
 /** From here up a conductivity is a metal's: a λ typed for a material that is not one is a slip (40 for 0.04). */
 const METAL_LAMBDA_CHECK = 10;
+/** The density of the lightest metal, aluminium: that of a dense stone, such as granite, is lower. */
+const METAL_DENSITY_CHECK = 2700;
 const OPAQUE_U_TO_R_TYPES = ['BuildingElementOpaque', 'BuildingElementAdjacentConditionedSpace', 'BuildingElementAdjacentUnconditionedSpace_Simple'];
 
 /** Warnings on a fabric element's height (a wall's), U-value and own materials' λ far outside what a home has. */
@@ -1370,7 +1376,8 @@ function pushFarOutWarnings(
   if (wall && typeof element.height === 'number' && element.height > WALL_HEIGHT_CHECK_M) {
     warnings.push(geo(`The height is more than ${WALL_HEIGHT_CHECK_M} m. Check the height.`, 'height'));
   }
-  const u = element.extra_json?.u_value;
+  // A party wall's U-value goes through HEM's own party wall rules.
+  const u = element.type === 'BuildingElementPartyWall' ? undefined : element.extra_json?.u_value;
   // HEM turns every element's U-value into a construction resistance (1/U less the surface resistances). A window's
   // is not checked here: single glazing in a metal frame, 5.7 W/(m²·K), is under the 5.79 limit, and a window up to 7 is
   // a stated value (U_VALUE_CHECK); HEM still runs it, with a negative resistance.
@@ -1380,9 +1387,9 @@ function pushFarOutWarnings(
   else if (typeof u === 'number' && u > U_VALUE_CHECK) {
     warnings.push(geo(`The U-value is more than ${U_VALUE_CHECK} W/(m²·K). Check the U-value.`, 'u_value'));
   }
-  for (const { name, lambda_W_mK: lambda, base } of ownMaterials(parseVulcanAssemblyV1FromExtraJson(element.extra_json)?.assemblySnapshot?.layers ?? [])) {
-    if (lambda >= METAL_LAMBDA_CHECK && base && base.lambda_W_mK < METAL_LAMBDA_CHECK) {
-      warnings.push(geo(`The thermal conductivity of ${name} is ${lambda} W/m·K, which is that of a metal. Check the thermal conductivity.`, 'vulcan_assembly_v1'));
+  for (const { name, lambda_W_mK: lambda, density_kg_m3: density } of ownMaterials(parseVulcanAssemblyV1FromExtraJson(element.extra_json)?.assemblySnapshot?.layers ?? [])) {
+    if (lambda >= METAL_LAMBDA_CHECK && !(density && density >= METAL_DENSITY_CHECK)) {
+      warnings.push(geo(`The thermal conductivity of ${name} is ${lambda} W/m·K, which is that of a metal. Check the thermal conductivity: open the layer and click Edit. Enter the density of a metal there.`, 'vulcan_assembly_v1'));
     }
   }
 }
@@ -2002,6 +2009,11 @@ export const validateElementCore = (
     return linearThermalBridgeIssuesMemo;
   };
 
+  const pushMissingRise = (line: Element, heightAtEnd: string): void => {
+    const message = missingRiseMessage(line);
+    if (message) issues.push(geo(message, heightAtEnd));
+  };
+
   /** Issues from {@link findLinearThermalBridgeIssues} (TB geometry + colinear overlap for TB/duct/pipe). */
   const mergeLinearGeometryIssuesFromModel = (el: Element): void => {
     const modelIssues = getLinearThermalBridgeIssuesForModel();
@@ -2458,8 +2470,7 @@ export const validateElementCore = (
     case 'BuildingElementAdjacentUnconditionedSpace_Simple':
     case 'BuildingElementPartyWall': {
       const adjacentElement = element as BuildingElementAdjacentConditionedSpace | BuildingElementAdjacentUnconditionedSpace_Simple | BuildingElementPartyWall;
-      // A party wall's U-value goes through HEM's own party wall rules, not 1/U less the surface resistances.
-      if (element.type !== 'BuildingElementPartyWall') pushFarOutWarnings(adjacentElement, warnings, geo, false);
+      pushFarOutWarnings(adjacentElement, warnings, geo, false);
       if (element.type === 'BuildingElementPartyWall' && getElementShape(adjacentElement) !== 'line') {
         issues.push(geo('A party wall is one straight wall. Draw the party wall as a line.', 'coordinates'));
       }
@@ -2580,8 +2591,9 @@ export const validateElementCore = (
     case 'ThermalBridgeLinear': {
       const linearElement = element as ThermalBridgeLinear;
       if (!thermalBridgeLinearHasPositiveRun(linearElement)) {
-        issues.push(geo(positiveMessage('Length', linearElement.length), 'length'));
+        issues.push(geo(positiveMessage('Length', linearElement.length || undefined), 'length'));
       }
+      pushMissingRise(linearElement, 'tb_z1');
       if (typeof linearElement.linear_thermal_transmittance !== 'number' || !Number.isFinite(linearElement.linear_thermal_transmittance)) {
         issues.push(geo('Enter the linear thermal transmittance.', 'linear_thermal_transmittance'));
       }
@@ -2622,11 +2634,11 @@ export const validateElementCore = (
         const changedAtJunction = context.changedSinceCalculation?.(linearElement);
         if (hasOutdatedCalculatedPsi(linearElement)) {
           warnings.push(
-            geo('An earlier method calculated this ψ. Enter another ψ, or press Calculate value, then Solve and Adopt ψ.', 'linear_thermal_transmittance'),
+            geo('An earlier method calculated this ψ. Enter another ψ, or press Calculate value, then Solve and Use ψ.', 'linear_thermal_transmittance'),
           );
         } else if (changedAtJunction) {
           warnings.push(
-            geo(`${changedAtJunction} changed after this ψ was calculated. Enter another ψ, or press Calculate value, then Solve and Adopt ψ.`, 'linear_thermal_transmittance'),
+            geo(`${changedAtJunction} changed after this ψ was calculated. Enter another ψ, or press Calculate value, then Solve and Use ψ.`, 'linear_thermal_transmittance'),
           );
         } else if (
           complianceValidationEnabled &&
@@ -2725,8 +2737,9 @@ export const validateElementCore = (
         issues.push(geo('Choose the duct type.', 'duct_type'));
       }
       if (!isPositiveFiniteNumber(ductElement.length)) {
-        issues.push(geo(positiveMessage('Length', ductElement.length), 'length'));
+        issues.push(geo(positiveMessage('Length', ductElement.length || undefined), 'length'));
       }
+      pushMissingRise(ductElement, 'service_line_z1');
       const parentName = ductElement.parent_element?.trim();
       // The converter takes a duct only with the MVHR unit it names (builder.rs), so a duct with none
       // would leave the run without it.
@@ -2853,8 +2866,9 @@ export const validateElementCore = (
         warnings.push(geo('The run works out the distribution pipes itself and does not use this one. Delete this pipe, or choose Primary if this pipe runs between the heat source and the cylinder.', 'pipework_type'));
       }
       if (!isPositiveFiniteNumber(pipeworkElement.length)) {
-        issues.push(geo(positiveMessage('Length', pipeworkElement.length), 'length'));
+        issues.push(geo(positiveMessage('Length', pipeworkElement.length || undefined), 'length'));
       }
+      pushMissingRise(pipeworkElement, 'service_line_z1');
       const runGap = elementsById ? primaryPipeRunGap(pipeworkElement, allElements, effectiveFloors()) : null;
       if (runGap) warnings.push(geo(runGap.message, 'coordinates'));
       mergeLinearGeometryIssuesFromModel(pipeworkElement);
@@ -3375,8 +3389,9 @@ export const validateElementCore = (
         return value !== undefined && value !== null && value !== '';
       };
       let allRequiredFields = [...new Set([...requiredFields, ...conditionalRequiredFields])];
-      // A wall's, roof's or partition's layers give its U-value and resistance: the converter derives them.
-      const layersGiveUR = element.type !== 'BuildingElementGround' && !!parseVulcanAssemblyV1FromExtraJson(extraJson);
+      // A wall's, roof's or partition's layers give its U-value and resistance, once each has a material: the converter derives them.
+      const envelope = parseVulcanAssemblyV1FromExtraJson(extraJson);
+      const layersGiveUR = element.type !== 'BuildingElementGround' && !!envelope && !lacksMaterial(envelope.assemblySnapshot?.layers ?? []);
       if (layersGiveUR) allRequiredFields = allRequiredFields.filter((field) => field !== 'u_value' && field !== 'thermal_resistance_construction');
       // A PV array on another array's inverter: that array must be a PV array with its own inverter.
       const sharedWith = element.type === 'OnSiteGeneration' ? extraJson.inverter_shared_with : undefined;
@@ -3521,7 +3536,9 @@ export const validateElementCore = (
         // A joined bay floor's area is added to its ground floor's: the floor's own limits do not apply to it.
         if (joinedGround && (field === 'area' || field === 'total_area')) continue;
         // A wall's area comes from its width and height: with no height, the height message says it.
-        if (element.type === 'BuildingElementOpaque' && field === 'area' && fieldValue === 0 && !(Number(elementData.height) > 0)) continue;
+        // Openings that cover it leave a net area of 0, which every target takes.
+        if (element.type === 'BuildingElementOpaque' && field === 'area' && fieldValue === 0 && (!(Number(elementData.height) > 0)
+          || (elementsById && openingsCoverElement(element, elementsById, effectiveFloors(), context.globalOrientationOffset)))) continue;
 
         // Only run AJV validation for fields that actually declare constraints,
         // to keep this lightweight. A field that may be blank (HEM:EPC's `anyOf: [{ minimum … }, { type: 'null' }]`)
@@ -3533,6 +3550,12 @@ export const validateElementCore = (
             || (Array.isArray(node.enum) && node.enum.length > 0));
 
         if (!hasConstraints) continue;
+        // HEM:EPC reads a primary pipe only.
+        const pipe = element.type === 'WaterPipework' && elementData.pipework_type === 'primary' && takesHemieForm(context) ? existingBuildingPipeLimits(rootSchemaFor(context), field) : undefined;
+        if (pipe && typeof fieldValue === 'number' && (fieldValue < pipe.minimum || fieldValue > pipe.maximum)) {
+          issues.push(issueFactory(`Enter the ${resolveFieldLabelContent(field, undefined, element.type).toLowerCase()} from ${pipe.minimum} to ${pipe.maximum} mm for an existing building.`, field));
+          continue;
+        }
         // An existing building takes a basement wall height of 0 (a basement wholly below ground).
         if (field === 'height_basement_walls' && fieldValue === 0 && takesHemieForm(context)) continue;
         // A suspended floor over bare ground has no insulation below its void: the converter sends a target that takes

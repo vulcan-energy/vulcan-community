@@ -930,6 +930,19 @@ describe('R6 MultiSelect parity fence — assembly seam', () => {
     }
   });
 
+  it('offers a build-up that lacks a material with no U, and applies it with its layer', async () => {
+    const { store } = mount([fabric('wall-a'), fabric('wall-b')], undefined, { ...resolvedAssemblyResources, readText: async (path: string) => (
+      assemblyDocuments[path]!.replaceAll('"materialId":"test.board"', '"materialId":"user:mat:gone"')) });
+    await onLayers();
+    fireEvent.click(await screen.findByRole('button', { name: 'Search assemblies' }));
+    const option = screen.getByRole('option', { name: /100mm layer/ });
+    expect(option).not.toHaveTextContent(/\d\.\d\d|Infinity/);
+    fireEvent.click(option);
+    for (const id of ['wall-a', 'wall-b']) {
+      expect(store.getState().elementsById[id]?.extra_json).toMatchObject({ vulcan_assembly_v1: { assemblyId: 'test.wall', assemblySnapshot: { layers: [{ materialId: '' }] } } });
+    }
+  });
+
   it('Layers brings back the layers a typed U set aside, and a pick then applies to every wall', async () => {
     const typed = {
       ...fabric('typed'), zoneId: 'zone',

@@ -1,5 +1,5 @@
 {
-  "about": "Fabric values the converter applies and the editor shows or applies too: one copy, read by assembly_u_value.rs, ground_u_value.rs, hemie_layers.rs and lib.rs, and by geometry-editor lib/assemblyCalculator.ts, lib/assemblyCavityModel.ts, lib/assemblyMassHeuristic.ts and lib/groundFloor.ts.",
+  "about": "Fabric values the converter applies and the editor shows or applies too: one copy, read by assembly_u_value.rs, ground_u_value.rs, hemie_layers.rs and lib.rs, and by geometry-editor lib/assemblyCalculator.ts, lib/assemblyCavityModel.ts, lib/assemblyMassHeuristic.ts, lib/floorLayer.ts and lib/groundFloor.ts.",
   "surface_coefficients": {
     "about": "The surface heat transfer coefficients, W/(m²·K), of hem_engine building_element.rs (BS EN ISO 13789), and the pitch range (degrees) in which a surface takes the horizontal inside resistance.",
     "h_ri": 5.13,
@@ -13,9 +13,20 @@
   },
   "low_emissivity_min_gap_m": 0.025,
   "insulation": {
-    "about": "A material is insulation below this conductivity, W/(m·K). The library has its insulation boards with the gravels and beddings, up to 0.068: there it is insulation up to beddings_max.",
+    "about": "A material is insulation below this conductivity, W/(m·K). The library has its insulation boards with the gravels and beddings, up to 0.068: there it is insulation up to beddings_max. An own material between the two is insulation when it states a type. A thermal bridge takes each layer up to beddings_max as one that insulates.",
     "lambda_below": 0.05,
     "beddings_max": 0.08
+  },
+  "insulation_types": {
+    "about": "The insulating materials of a HEM:EPC wall layer (Material in the Orchestrator schema), each with the ids of the assembly library that are it. An own material states its type itself.",
+    "library_ids": {
+      "Mineral wool": ["mat.iso.mineral_fibre_slab", "mat.iso.mineral_wool_fibre_batt_in01", "mat.iso.mineral_wool_fibre_fill_in11", "mat.iso.mineral_wool_fibre_fill_in12"],
+      "Fibreglass": ["mat.iso.glass_fibre_organic_bonded", "mat.iso.glass_fibre_quilt", "mat.iso.glass_fibre_slab", "mat.iso.glasswool"],
+      "EPS": ["mat.iso.eps_slab", "mat.iso.expanded_polystyrene_in31", "mat.iso.dense_eps_slab_insulation_styrofoam", "mat.iso.polystyrene"],
+      "XPS": [],
+      "PIR": ["mat.iso.cellular_polyisocyanurate"],
+      "PUR": ["mat.iso.cellular_polyurethane", "mat.iso.expanded_polyurethane_in41", "mat.iso.polyurethane_board"]
+    }
   },
   "areal_heat_capacity": {
     "about": "The areal heat capacity classes, lightest first, and the value (J/(m²·K)) each pinned wrapper reads a class as. surface: HEM:FHS 1.0.0a7 (AREAL_HEAT_MAP, future_homes_standard.rs at c5ba2673; EN ISO 52016-1 Table B.14). full_depth: HEM:FHS 1.0.0a9 (AREAL_HEAT_MAP at f2c2425f) and HEM:EPC 0.13.2 (ArealHeatCapacity.as_core_value, epc_wrapper enums.py at 18032feb), which count the full depth of the element.",

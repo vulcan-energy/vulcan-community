@@ -7,9 +7,8 @@ import {
   applyServiceLinePlanLengthToCoordinates,
   getServiceLineLengthFromCoordinates,
   getServiceLinePlanLengthFromCoordinates,
-  inferServiceLineModeFromCoordinates,
   isServiceLineElementType,
-  normalizeServiceLineCoordinatesForMode,
+  resolveServiceLineMode,
   serviceLineModeFromDrawMode,
 } from '../serviceLineDrawModes';
 
@@ -27,17 +26,17 @@ describe('serviceLineDrawModes', () => {
     expect(serviceLineModeFromDrawMode('tb-slope-line')).toBe('slope');
   });
 
-  it('creates one-click vertical service-line coordinates with actual rise', () => {
-    expect(createServiceLineCoordinates({ x: 2, y: 3 }, { x: 2, y: 3 }, 0.25, 'vertical')).toEqual([
+  it('gives a vertical line, drawn with one click, no length of its own', () => {
+    expect(createServiceLineCoordinates({ x: 2, y: 3 }, { x: 2, y: 3 }, 0.25)).toEqual([
       { x: 2, y: 3, z: 0.25 },
-      { x: 2, y: 3, z: 1.25 },
+      { x: 2, y: 3, z: 0.25 },
     ]);
   });
 
-  it('creates slope service-line coordinates with an editable default rise', () => {
-    expect(createServiceLineCoordinates({ x: 2, y: 3 }, { x: 6, y: 3 }, 0.25, 'slope')).toEqual([
+  it('gives a sloping line, drawn in plan, no rise of its own', () => {
+    expect(createServiceLineCoordinates({ x: 2, y: 3 }, { x: 6, y: 3 }, 0.25)).toEqual([
       { x: 2, y: 3, z: 0.25 },
-      { x: 6, y: 3, z: 1.25 },
+      { x: 6, y: 3, z: 0.25 },
     ]);
   });
 
@@ -46,7 +45,7 @@ describe('serviceLineDrawModes', () => {
       { x: 0, y: 0, z: 1 },
       { x: 3, y: 4, z: 13 },
     ];
-    expect(inferServiceLineModeFromCoordinates(coords)).toBe('slope');
+    expect(resolveServiceLineMode({ type: 'WaterPipework', coordinates: coords })).toBe('slope');
     expect(getServiceLinePlanLengthFromCoordinates(coords)).toBe(5);
     expect(getServiceLineLengthFromCoordinates(coords)).toBe(13);
   });
@@ -60,18 +59,6 @@ describe('serviceLineDrawModes', () => {
     ).toEqual([
       { x: 1, y: 1, z: 0.2 },
       { x: 7, y: 9, z: 1.2 },
-    ]);
-  });
-
-  it('normalizes vertical service lines to plan while preserving length and bottom z', () => {
-    expect(
-      normalizeServiceLineCoordinatesForMode([
-        { x: 2, y: 3, z: 5 },
-        { x: 2, y: 3, z: 8 },
-      ], 'plan'),
-    ).toEqual([
-      { x: 2, y: 3, z: 5 },
-      { x: 5, y: 3, z: 5 },
     ]);
   });
 });

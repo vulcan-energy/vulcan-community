@@ -5,7 +5,6 @@ import { describe, expect, it } from 'vitest';
 import {
   applyThermalBridgeLinearLengthToCoordinates,
   computeThermalBridgeLinearRunLengthM,
-  createThermalBridgeLineCoordinates,
   inferThermalBridgeLineModeFromCoordinates,
   normalizeThermalBridgeLineCoordinatesForMode,
   resolveThermalBridgeLineMode,
@@ -40,15 +39,6 @@ describe('computeThermalBridgeLinearRunLengthM', () => {
         { x: 3, y: 4, z: 2 },
       ]),
     ).toBeCloseTo(Math.sqrt(26));
-  });
-});
-
-describe('createThermalBridgeLineCoordinates', () => {
-  it('creates slope coordinates with a non-zero default rise', () => {
-    expect(createThermalBridgeLineCoordinates({ x: 1, y: 2 }, { x: 4, y: 2 }, 0.5, 'slope')).toEqual([
-      { x: 1, y: 2, z: 0.5 },
-      { x: 4, y: 2, z: 1.5 },
-    ]);
   });
 });
 
@@ -121,7 +111,7 @@ describe('normalizeThermalBridgeLineCoordinatesForMode', () => {
     ]);
   });
 
-  it('keeps a short line its drawn length when converting it to vertical mode, and gives a line with no length the default rise', () => {
+  it('keeps a short line its drawn length when converting it to vertical mode, and gives a line with no length none', () => {
     expect(normalizeThermalBridgeLineCoordinatesForMode([{ x: 1, y: 1, z: 0 }, { x: 1.3, y: 1, z: 0 }], 'vertical')).toEqual([
       { x: 1, y: 1, z: 0 },
       { x: 1, y: 1, z: 0.3 },
@@ -132,11 +122,11 @@ describe('normalizeThermalBridgeLineCoordinatesForMode', () => {
     ]);
     expect(normalizeThermalBridgeLineCoordinatesForMode([{ x: 1, y: 1, z: 2 }, { x: 1.003, y: 1, z: 2 }], 'vertical')).toEqual([
       { x: 1, y: 1, z: 2 },
-      { x: 1, y: 1, z: 3 },
+      { x: 1, y: 1, z: 2 },
     ]);
     expect(normalizeThermalBridgeLineCoordinatesForMode([{ x: 1, y: 1, z: 2 }, { x: 1, y: 1, z: 2 }], 'vertical')).toEqual([
       { x: 1, y: 1, z: 2 },
-      { x: 1, y: 1, z: 3 },
+      { x: 1, y: 1, z: 2 },
     ]);
   });
 });

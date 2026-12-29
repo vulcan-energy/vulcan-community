@@ -381,7 +381,7 @@ const TEMPLATE_FABRIC_LABELS: Readonly<Record<string, string>> = {
 const TEMPLATE_FIELD_UNITS: Readonly<Record<string, string>> = {
   internal_diameter_mm: ' mm', external_diameter_mm: ' mm', insulation_thickness_mm: ' mm', insulation_thermal_conductivity: ' W/m·K',
   thermal_mass: ' kWh/K', thermal_mass_per_m: ' kWh/K/m',
-  SFP: ' W/(l/s)', design_outdoor_air_flow_rate: ' m³/h', measured_fan_power: ' W', measured_air_flow_rate: ' m³/h',
+  SFP: ' W/(l/s)', design_outdoor_air_flow_rate: ' m³/h', measured_fan_power: ' W', measured_air_flow_rate: ' l/s',
   minimum_charge_rate_one_way_trip: ' kW', maximum_charge_rate_one_way_trip: ' kW', maximum_discharge_rate_one_way_trip: ' kW',
 };
 

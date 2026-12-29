@@ -80,7 +80,7 @@ describe.skipIf(!modelWasmAvailable())('a roof part saved as its parameters only
     // A room 4 m long: the walls step up under it only; HEM:EPC takes the walls' 2.4 m as before.
     expect(ceilingHeights(a.json)).toEqual([2.4]);
     // The same model, with the editor's open notice: the roof was drawn, and the walls under its room raised.
-    const notice = 'Opening the model drew Roof 1 from its measurements and raised the walls under its room.';
+    const notice = 'Opening the model drew Roof 1 from its measurements and raised the walls under its room (Wall (S) from 2.4 m to 2.49 m and Wall (N) from 2.4 m to 2.49 m).';
     expect(b).toEqual({ ...a, notice: [notice, a.notice].filter(Boolean).join(' ') });
     expect(await convertCsv(unpinned, EPC)).toEqual(b);
   });
@@ -96,7 +96,7 @@ describe.skipIf(!modelWasmAvailable())('a roof part saved as its parameters only
     // the defaults file it names, which this folder does not hold.
     const others = (fromDrawn.opened ?? []).filter((line: string) => line !== PRODUCT_DATA_NOT_CHECKED && !line.startsWith('The defaults file '));
     expect(others).toEqual([]);
-    expect(fromParameters).toEqual({ ...fromDrawn, opened: ['Opening the model drew Roof 1 from its measurements and raised the walls under its room.', ...(fromDrawn.opened ?? [])] });
+    expect(fromParameters).toEqual({ ...fromDrawn, opened: ['Opening the model drew Roof 1 from its measurements and raised the walls under its room (Wall (S) from 2.4 m to 2.49 m and Wall (N) from 2.4 m to 2.49 m).', ...(fromDrawn.opened ?? [])] });
     const bridges = async (path: string) => (await autoThermalBridges(path)).proposals.map((p) => [p.junctionCode, p.suggestedLengthM]);
     expect(await bridges(parametersOnly)).toEqual(await bridges(drawn));
   });

@@ -4,24 +4,8 @@
 /**
  * Field Tooltip Mapping Utility
  *
- * Maps UI field names to schema parameter IDs and provides hardcoded descriptions
- * for fields that are not in the schema (CSV-only fields that don't get merged).
- *
- * This utility is used by both MultiSelectPanel and ElementCreator to provide
- * schema-based tooltips for form fields.
- *
- * IMPORTANT: Many fields are element-type-specific. Use getFieldTooltipInfo with
- * the elementType parameter for accurate mapping.
+ * Maps UI field names to schema parameter IDs. Many fields are element-type-specific, so pass the element type.
  */
-
-import { getHardcodedFieldInfo } from './schemaDescriptionOverrides';
-import type { HardcodedFieldInfo } from './schemaDescriptionOverrides';
-import {
-  unavailableGeometrySchemaPort,
-  type GeometrySchemaPort,
-} from '../../../geometry-editor-host/src/schemaPort';
-
-// Back-compat re-exports (audit script imports these from `fieldTooltipMap.ts`)
 
 /** The schema definition that holds each element kind's fields, where the kind has no `$defs` entry of its own name. */
 const ELEMENT_CONTEXT_PATHS: Readonly<Record<string, readonly string[]>> = {
@@ -268,10 +252,6 @@ const ELEMENT_TYPE_FIELD_MAP: Record<string, Record<string, string>> = {
     'Sfp In Use Factor': 'SFP_in_use_factor', // Handle title case variant
     'design_outdoor_air_flow_rate': 'design_outdoor_air_flow_rate',
     'Design Outdoor Air Flow Rate': 'design_outdoor_air_flow_rate', // Handle title case variant
-    'design_zone_cooling_covered_by_mech_vent': 'design_zone_cooling_covered_by_mech_vent',
-    'Design Zone Cooling Covered By Mech Vent': 'design_zone_cooling_covered_by_mech_vent',
-    'design_zone_heating_covered_by_mech_vent': 'design_zone_heating_covered_by_mech_vent',
-    'Design Zone Heating Covered By Mech Vent': 'design_zone_heating_covered_by_mech_vent',
     'ductwork': 'ductwork',
     'Ductwork': 'ductwork', // Handle title case variant
     'mvhr_eff': 'mvhr_eff',
@@ -424,78 +404,4 @@ export function getSchemaParamIdForField(
     if (paramId) return paramId;
   }
   return null;
-}
-
-/**
- * Get tooltip information for a field
- * Returns either schema-based info or hardcoded info
- */
-export interface FieldTooltipInfo {
-  paramId: string | null;
-  contextPath: string[] | undefined;
-  hardcodedInfo: HardcodedFieldInfo | null;
-  /**
-   * True when the paramId exists in the schema (even if it has no description).
-   * This is used to decide whether we can show *some* schema tooltip affordance.
-   */
-  schemaFound: boolean;
-  /**
-   * True when the schema provides a non-empty description for the paramId.
-   * When false, we may prefer hardcoded fallback descriptions (if available).
-   */
-  schemaHasDescription: boolean;
-  /**
-   * Back-compat alias: historically meant "schema has a usable description".
-   * Prefer `schemaFound` / `schemaHasDescription` in new code.
-   */
-  isInSchema: boolean;
-}
-
-export function getFieldTooltipInfo(
-  fieldLabel: string,
-  elementType?: string,
-  useFHSSchema = false,
-  schemaPort: GeometrySchemaPort = unavailableGeometrySchemaPort,
-): FieldTooltipInfo {
-  // First, try to get schema parameter ID
-  const paramId = getSchemaParamIdForField(fieldLabel, elementType);
-  const contextPath = elementType ? getContextPathForElementType(elementType) : undefined;
-
-  // Check if field has hardcoded info (not in schema)
-  // Try both the original label and the normalized paramId
-  const normalizedLabels = fieldLabelLookupCandidates(fieldLabel).map(normalizeFieldLabelCandidate);
-
-  // Try schema first (schema-first approach):
-  // If the schema contains a real description for this param, prefer schema tooltip.
-  let schemaFound = false;
-  let schemaHasDescription = false;
-  // The port returns null for a parameter it does not find; any error it throws is a real fault and surfaces.
-  if (paramId && schemaPort.availability === 'available') {
-    const info = schemaPort.findParameter(
-      paramId,
-      contextPath,
-      elementType,
-      useFHSSchema ? 'fhs' : 'core',
-    );
-    schemaFound = !!info;
-    schemaHasDescription = !!(info && info.description && info.description.trim().length > 0);
-  }
-
-  // Fallback to hardcoded info (for CSV-only fields or missing schema descriptions)
-  const hardcodedInfo = schemaHasDescription
-    ? null
-    : (getHardcodedFieldInfo(fieldLabel, elementType) ||
-       normalizedLabels.map((label) => getHardcodedFieldInfo(label, elementType)).find(Boolean) ||
-       (paramId ? getHardcodedFieldInfo(paramId, elementType) : null));
-
-  const isInSchema = paramId !== null && schemaHasDescription;
-
-  return {
-    paramId,
-    contextPath,
-    hardcodedInfo,
-    schemaFound,
-    schemaHasDescription,
-    isInSchema,
-  };
 }

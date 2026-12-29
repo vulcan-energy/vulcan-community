@@ -1757,14 +1757,12 @@ pub(crate) struct BayFloors {
 /// The bay floor joins the ground floor of its zone and storey that shares the longest stretch of
 /// its opening (the editor's `bayFloorGround` chooses the same floor; `tests/fixtures/bay_floor_ground.json`
 /// keeps the two in step), when the two have the same build-up ([`FLOOR_BUILD_UP`]) and both state an area
-/// and a perimeter. Its area joins the floor's, and so does its exposed perimeter, less the edge
-/// the two share, which is inside the slab. Each floor's exposed perimeter counts the edges under
-/// an external or unheated-space wall (`groundExposedPerimeter.ts` in the geometry editor), so a
-/// wall across the opening (a low bay's strip of wall over it) was counted by both floors and
-/// comes off twice; an open stretch was counted by neither. A typed exposed perimeter on the floor
-/// is not added to: the floor keeps its own, with a notice. One typed on the bay floor alone adds
-/// as a derived one does. A typed total area on the floor stays;
-/// one on the bay floor is not used, with a notice, as the floor's total area includes the bay.
+/// and a perimeter. Its area joins the floor's, and so does its exposed perimeter. The edge the two
+/// share is inside the slab, and neither perimeter counts it: the geometry editor owns that rule
+/// (`groundExposedPerimeter.ts`), and corrects a saved file before it converts (`savedCsvOnOpen`).
+/// A typed exposed perimeter on the floor is not added to: the floor keeps its own, with a notice.
+/// One typed on the bay floor alone adds as a derived one does. A typed total area on the floor
+/// stays; one on the bay floor is not used, with a notice, as the floor's total area includes the bay.
 ///
 /// A bay floor that cannot join stays as drawn when the target takes it as a floor of its own.
 /// `smallest_floor_m2` is the target's smallest floor (`ModelProfile::smallest_floor_m2`: HEM:FHS
@@ -1812,8 +1810,6 @@ pub(crate) fn join_bay_floors(
             gone.insert(i);
         }
     }
-    // Bay floors that stay as floors of their own beside the floor they extend.
-    let mut apart = Vec::new();
     let mut filled = Vec::new();
     for (i, bay) in rows.iter().enumerate().filter(|(_, row)| bay_floor(row)) {
         let Some((ring, level, _)) = slab(bay) else {
@@ -1833,9 +1829,9 @@ pub(crate) fn join_bay_floors(
                     (String::new(), level, ring.clone()),
                 ]);
                 let shared: f64 = lines.iter().map(|(_, c, d, _)| len(sub(*d, *c))).sum();
-                (shared > 0.0).then_some((j, lines, shared))
+                (shared > 0.0).then_some((j, shared))
             })
-            .max_by(|a, b| a.2.total_cmp(&b.2));
+            .max_by(|a, b| a.1.total_cmp(&b.1));
         let small = number(bay, "area").is_some_and(|a| smallest_floor_m2.is_some_and(|m| a < m));
         let mut refuse = |code: &str, message: String| {
             if small {
@@ -1844,7 +1840,7 @@ pub(crate) fn join_bay_floors(
                 gone.insert(i);
             }
         };
-        let Some((j, lines, _)) = host else {
+        let Some((j, _)) = host else {
             refuse(
                 "E_BAY_FLOOR_NO_FLOOR",
                 format!("No ground floor of zone '{zone}' on the same storey runs along the opening of bay floor '{name}', so the bay floor is a floor of its own. HEM takes no floor under 5 m². Draw the ground floor up to the bay's opening."),
@@ -1860,31 +1856,15 @@ pub(crate) fn join_bay_floors(
         }
         let floor = text(host, "Name");
         if build_up(bay, template) != build_up(host, template) {
-            if !small {
-                apart.push((i, j, lines.clone()));
-            }
             refuse(
                 "E_BAY_FLOOR_BUILD_UP",
                 format!("Bay floor '{name}' has a different floor type or build-up from '{floor}', the ground floor it extends, so it is a floor of its own. HEM takes no floor under 5 m². Give '{name}' the same floor type and build-up as '{floor}'."),
             );
             continue;
         }
-        joins.push((i, j, lines));
+        joins.push((i, j));
         gone.insert(i);
     }
-    let walls: Vec<(i64, P, P)> = ["Exposed Elements", "Non-Exposed Elements"]
-        .iter()
-        .flat_map(|section| {
-            csv.get(*section)
-                .into_iter()
-                .flatten()
-                .filter(|row| envelope_wall(section, row))
-        })
-        .filter_map(|row| {
-            let (pts, level, _) = plan(row).filter(|(pts, ..)| pts.len() == 2)?;
-            Some((level, pts[0], pts[1]))
-        })
-        .collect();
     let rows = csv
         .get_mut("Ground Elements")
         .expect("ground rows read above");
@@ -1894,34 +1874,7 @@ pub(crate) fn join_bay_floors(
     let typed = |row: &Row| {
         extra(row, crate::parser::GROUND_PERIMETER_TYPED_MARKER) == Some(&Value::Bool(true))
     };
-    let walled_along = |lines: &Vec<(i64, P, P, [String; 2])>| -> f64 {
-        lines
-            .iter()
-            .map(|(level, c, d, _)| {
-                let spans = walls
-                    .iter()
-                    .filter(|(l, ..)| l == level)
-                    .filter_map(|(_, a, b)| along(*c, *d, *a, *b))
-                    .collect();
-                merged(spans).iter().map(|(s, e)| e - s).sum::<f64>()
-            })
-            .sum()
-    };
-    // A bay floor that stays apart is still inside the dwelling along the walled stretch of its
-    // opening, which each floor counted: it comes off each one's derived exposed perimeter, so
-    // HEM and the whole floor's U take only the edges that lose heat.
-    for (i, j, lines) in &apart {
-        let walled = walled_along(lines);
-        for k in [*i, *j] {
-            if walled > 0.0 && !typed(&rows[k]) {
-                if let Some(p) = number(&rows[k], "perimeter") {
-                    rows[k].insert("perimeter".into(), round(p - walled));
-                }
-            }
-        }
-    }
-    for (i, j, lines) in &joins {
-        let walled = walled_along(lines);
+    for (i, j) in &joins {
         let bay = rows[*i].clone();
         let host = &mut rows[*j];
         let [zone, name, floor] =
@@ -1939,10 +1892,8 @@ pub(crate) fn join_bay_floors(
         if let Some(who) = who {
             notice.push(format!("{who} a typed exposed perimeter, so '{floor}' keeps its exposed perimeter of {} m. Make sure the exposed perimeter of '{floor}' includes the exposed edges of the bay floor.", p.expect("stated")));
         } else {
-            host.insert(
-                "perimeter".into(),
-                round(p.expect("stated") + q.expect("stated") - 2.0 * walled),
-            );
+            let perimeter = round(p.expect("stated") + q.expect("stated"));
+            host.insert("perimeter".into(), perimeter);
         }
         if number(&bay, "total_area").is_some() || extra(&bay, "total_area").is_some() {
             notice.push(format!("The total area typed for bay floor '{name}' is not used: the total area of '{floor}' includes the bay floor."));

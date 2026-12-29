@@ -128,7 +128,7 @@ describe('geometry editor authoring-control radius contract', () => {
     // A cavity row's emissivity and air-gap effect are the app's dropdown, at its one height.
     expect(selects).toHaveLength(0);
     const { openings: dropdowns } = jsxOpenings(assemblyPath, new Set(['StandardDropdown']));
-    expect(dropdowns).toHaveLength(2);
+    expect(dropdowns).toHaveLength(3);
     for (const dropdown of dropdowns) expect(dropdown.text).toContain('variant="ghost"');
 
     // The layer rows' number style (LayerRow.tsx), which the calculator's other inputs share.

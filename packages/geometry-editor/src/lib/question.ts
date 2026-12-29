@@ -68,6 +68,10 @@ export const ask = (question: Question): Promise<boolean> =>
 export const askText = (question: TextQuestion): Promise<string | null> =>
   new Promise((resolve) => open(question, { label: question.label, initial: question.initial ?? '' }, (reply) => resolve(typeof reply === 'string' ? reply : null)));
 
+/** Asks for a line of text, or for a second action: the text, `OTHER_ANSWER`, or null on Cancel. */
+export const askTextOr = (question: TextQuestion & Partial<ChoiceQuestion>): Promise<Reply> =>
+  new Promise((resolve) => open(question, { label: question.label, initial: question.initial ?? '' }, resolve, question.otherAnswer ?? null));
+
 /** Asks for one of two actions: 'answer', 'other' (`otherAnswer`), or null on Cancel. */
 export const choose = (question: ChoiceQuestion): Promise<'answer' | 'other' | null> =>
   new Promise((resolve) => open(question, null, (reply) => resolve(reply === null ? null : reply === OTHER_ANSWER ? 'other' : 'answer'), question.otherAnswer));

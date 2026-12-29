@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { storedExtraJsonForm } from './assemblyMassHeuristic';
+import { materialLinksOut } from './materialSwap';
 import { classifyOpaqueFabricVariant, truthyIsExternalDoor } from './opaqueFabricVariant';
 import { OPENING_ANGLE_KEY, OPENING_STYLE_KEY, WIDTH_FRACTION_KEY } from './windowOpenArea';
 import { isPhysicalPart } from './windowOpenings';
@@ -124,7 +125,8 @@ export function presetValues(kind: PresetKind | null, file: Fields, windowHeight
   if (kind === 'window' && typeof fields.free_area_height === 'number' && typeof height === 'number' && fields.free_area_height > height) {
     fields.free_area_height = height;
   }
-  return { fields, extra: storedExtraJsonForm(extra) };
+  // A preset file can be from before an own material stated what it is.
+  return { fields, extra: storedExtraJsonForm(materialLinksOut(extra)(extra)) };
 }
 
 /**

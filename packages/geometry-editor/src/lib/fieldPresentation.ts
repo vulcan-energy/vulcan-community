@@ -186,7 +186,6 @@ function schemaDescriptionFor(
 ): string | undefined {
   const local = context.schemaNode?.description;
   if (typeof local === 'string' && local.trim()) return local.trim();
-  if (info?.source === 'hem_guidance') return undefined;
   return info?.description?.trim() || undefined;
 }
 
@@ -253,31 +252,11 @@ function resolveUnit(candidates: FieldUnitCandidate[]): FieldUnitResolution {
 }
 
 /**
- * Does this tooltip say anything a reader did not already have?
- *
- * Mirrors `formatSchemaInfoForTooltip` (`../utils/schemaTooltipHelpers`) exactly, arm by
- * arm. That formatter can emit five things: the DESCRIPTION, and a metadata block of
- * `Source:`, `Type:`, `Units:`, `Constraints:` (min / max) and `variants`.
- *
- * `Source:` and `Type:` are not content. `Source:` is emitted unconditionally, and always
- * reads "Schema" or "HEM Guidance" — provenance for text that, in the case this predicate
- * screens out, is not there. `Type:` restates what the control already shows the user:
- * a checkbox is a boolean, a dropdown of three options is an enum, a JSON blob row is an
- * object. A hover target whose entire payload is `Source: Schema · Type: object` costs a
- * pointer trip and a popup to say nothing, so it is not rendered at all — the house rule
- * is to render nothing when there is nothing to say.
- *
- * The other four ARE content: a description explains the parameter, a unit disambiguates
- * the number, min/max bound it, and `variants` says where the property applies.
- * Any one of them present makes the tooltip worth offering.
- *
- * The constraints arm restates the formatter's own emptiness test rather than `!!
- * constraints`: a constraints object carrying neither min nor max (a list's values, which the list itself shows)
- * renders no `Constraints:` line, so it is not content here either.
+ * Whether the tooltip says what the row does not: a description, a minimum or maximum, or the kinds a property
+ * applies to. A unit alone does not count, because the input shows it. A type does not, because the control shows it.
  */
 function tooltipHasSubstantiveContent(info: GeometrySchemaParameterInfo): boolean {
   if (info.description?.trim()) return true;
-  if (info.units) return true;
   if (info.variants && info.variants.length > 0) return true;
   const constraints = info.constraints;
   if (constraints) {
@@ -413,25 +392,25 @@ export function resolveFieldPresentation(
     opaqueFabricVariant: context.opaqueFabricVariant,
     label: context.label,
   });
-  const correctsSchema = overrideMetadata?.info.correctsSchema === true;
-  const schemaText = correctsSchema ? undefined : schemaDescriptionFor(context, schemaInfo);
-  const overrideDescription = overrideMetadata?.info.description?.trim() || undefined;
-  // A schema text that names code fields is written for a developer, so it is never shown: Vulcan's own text takes its place.
-  const schemaDescription = schemaText && HELP_CODE_NAME.test(schemaText) ? undefined : schemaText;
-  const description = schemaDescription ?? overrideDescription;
-  const descriptionSource = schemaDescription
-    ? 'schema' as const
-    : overrideDescription
-      ? 'hem_guidance' as const
-      : undefined;
+  const override = overrideMetadata?.info;
+  const schemaText = schemaDescriptionFor(context, schemaInfo);
+  // Vulcan's own text always wins; an empty one means that the label says it all. A schema text that names code
+  // fields is written for a developer, so it is never shown.
+  const ownText = override?.description?.trim();
+  const description = (ownText ?? (schemaText && !HELP_CODE_NAME.test(schemaText) ? schemaText : undefined)) || undefined;
+  const descriptionSource = description
+    ? ownText ? 'hem_guidance' as const : 'schema' as const
+    : undefined;
 
   const candidates: FieldUnitCandidate[] = [];
   const exactNode = context.schemaNode ?? schemaInfo?.param;
   const schemaMetadataSource = schemaInfo?.jsonPath
     ?? (context.schemaNode ? 'schemaNode' : undefined);
-  const parsedDescriptionUnit = extractDescriptionUnit(schemaText);
-  let structuredUnit = correctsSchema ? undefined : structuredUnitFromNode(exactNode);
-  if (!correctsSchema && !structuredUnit && schemaInfo?.source !== 'hem_guidance' && schemaInfo?.units && !parsedDescriptionUnit) {
+  // Vulcan's own unit wins as its text does.
+  const ownUnit = !!(override?.units || override?.unitSemantic);
+  const parsedDescriptionUnit = ownUnit ? undefined : extractDescriptionUnit(schemaText);
+  let structuredUnit = ownUnit ? undefined : structuredUnitFromNode(exactNode);
+  if (!ownUnit && !structuredUnit && schemaInfo?.units && !parsedDescriptionUnit) {
     structuredUnit = schemaInfo.units;
   }
   pushCandidate(candidates, 'schema_structured', structuredUnit, schemaMetadataSource);
@@ -462,12 +441,11 @@ export function resolveFieldPresentation(
           type: overrideMetadata?.info.type ?? 'unknown',
         },
         variants: schemaInfo?.variants,
-        source: descriptionSource,
       } satisfies GeometrySchemaParameterInfo
     : null;
   // Finding the parameter is not the same as having something to say about it. A node
-  // that resolves but carries no description, unit, bound or variant produces a
-  // Source/Type-only shell, so the tooltip is dropped and `ResolvedFieldLabel` (and every
+  // that resolves but carries no description, bound or variant repeats the
+  // row, so the tooltip is dropped and `ResolvedFieldLabel` (and every
   // other `tooltipInfo` consumer) renders a plain label. Screened on the BUILT object,
   // not on the inputs, so this cannot drift from what the formatter would have shown.
   const tooltipInfo = tooltipCandidate && tooltipHasSubstantiveContent(tooltipCandidate)

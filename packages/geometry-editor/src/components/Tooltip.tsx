@@ -56,10 +56,12 @@ export function Tooltip(props: TooltipProps): React.ReactElement {
 }
 
 /** A panel title whose words open the panel's help (`PANEL_HELP`). */
-export function PanelTitleHelp({ id, title }: { id: PanelHelpId; title: string }): React.ReactElement {
+export function PanelTitleHelp({ id, title, guide }: { id: PanelHelpId; title: string;
+  /** The target's own guide, in place of the panel's. */
+  guide?: GuidePath }): React.ReactElement {
   const help: { lead: string; text: string; guide: GuidePath; diagram?: HelpDiagram } = PANEL_HELP[id];
   return (
-    <Tooltip tier="panel" label={title} guide={help.guide} diagram={help.diagram}
+    <Tooltip tier="panel" label={title} guide={guide ?? help.guide} diagram={help.diagram}
       text={<p><strong className="help-tip__lead">{help.lead}</strong> {help.text}</p>} />
   );
 }

@@ -11,40 +11,44 @@
  */
 import type { Element } from '../geometry/types';
 import { roundToTwoDecimals } from '../geometry/constants';
-import { agreedValue, isStoreyHeightWall, WALLS_AGREE_M } from './zoneDerivation';
+import { agreedValue, isStoreyHeightWall, ON_LINE_M, WALLS_AGREE_M } from './zoneDerivation';
 import { isPartDrawnWall } from './hemieBundles';
+import { lineFaceTopRange } from './profileLineFace';
 
 type P = { x: number; y: number };
 
 /** The Base field's source tag for a wall that takes the top of the wall below (`UI_Conventions.md` §1). */
 export const WALL_BELOW_SOURCE = 'from the wall below';
 
-/** A wall lies along another within this (m) of its line, as the converter joins walls (`TOL`, hemie.rs). */
+/** A wall lies along another over more than this (m). It is on its line within {@link ON_LINE_M}. */
 const ALONG_M = 0.1;
 
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 const level = (e: Element) => Math.floor(e.coordinates?.[0]?.z ?? 0);
 
-function storedWallTop(wall: Element): number | undefined {
+/** Where what is on the run `t0`..`t1` of a wall stands: its highest top there (a wall with a step or a sloped foot has a mean height). */
+function storedWallTop(wall: Element, [t0, t1]: readonly [number, number] = [0, 1]): number | undefined {
   const { base_height: base, height } = wall as { base_height?: unknown; height?: unknown };
-  return finite(base) && finite(height) && height > 0 ? roundToTwoDecimals(base + height) : undefined;
+  return finite(base) && finite(height) && height > 0 ? roundToTwoDecimals(base + lineFaceTopRange(wall, t0, t1).high) : undefined;
 }
 
-/** Whether segment p-q lies along segment a-b: on its line, and along it for more than {@link ALONG_M}. */
-function liesAlong(p: P, q: P, a: P, b: P): boolean {
+/** The run of segment p-q (t from p) along segment a-b: on its line, and along it for more than {@link ALONG_M}; none otherwise. */
+function runAlong(p: P, q: P, a: P, b: P): [number, number] | undefined {
   const len = Math.hypot(b.x - a.x, b.y - a.y);
-  if (len < 1e-9) return false;
+  if (len < 1e-9) return undefined;
   const off = (r: P) => Math.abs((b.x - a.x) * (r.y - a.y) - (b.y - a.y) * (r.x - a.x)) / len;
-  if (off(p) > ALONG_M || off(q) > ALONG_M) return false;
+  if (off(p) > ON_LINE_M || off(q) > ON_LINE_M) return undefined;
   const s = (r: P) => ((r.x - a.x) * (b.x - a.x) + (r.y - a.y) * (b.y - a.y)) / len;
-  return Math.min(len, Math.max(s(p), s(q))) - Math.max(0, Math.min(s(p), s(q))) > ALONG_M;
+  const [from, to] = [s(p), s(q)];
+  const [lo, hi] = [Math.max(0, Math.min(from, to)), Math.min(len, Math.max(from, to))];
+  return hi - lo > ALONG_M ? [(lo - from) / (to - from), (hi - from) / (to - from)] : undefined;
 }
 
 /** Whether wall `lower` lies along wall `upper`'s line, over more than {@link ALONG_M}: a wall under another. */
 export function wallsAlong(lower: Element, upper: Element): boolean {
   const [p, q] = lower.coordinates ?? [];
   const [a, b] = upper.coordinates ?? [];
-  return !!(p && q && a && b) && upper.coordinates.length === 2 && liesAlong(p, q, a, b);
+  return !!(p && q && a && b) && upper.coordinates.length === 2 && !!runAlong(p, q, a, b);
 }
 
 /** The storey-height walls of each storey, once per call. */
@@ -69,7 +73,7 @@ function wallsBelowAmong(wall: Element, lower: readonly Element[]): Element[] {
   if (!a || !b || wall.coordinates.length !== 2) return [];
   const len = Math.hypot(b.x - a.x, b.y - a.y);
   const s = (r: P) => ((r.x - a.x) * (b.x - a.x) + (r.y - a.y) * (b.y - a.y)) / (len || 1);
-  return lower.filter((e) => wallsAlong(e, wall) && [e.coordinates[0]!, e.coordinates[1]!].every((r) => s(r) >= -ALONG_M && s(r) <= len + ALONG_M));
+  return lower.filter((e) => wallsAlong(e, wall) && [e.coordinates[0]!, e.coordinates[1]!].every((r) => s(r) >= -ON_LINE_M && s(r) <= len + ON_LINE_M));
 }
 
 /** The walls of the storey below `wall` that it stands on ({@link wallsBelowAmong}). */
@@ -196,9 +200,13 @@ export function standOnWallsBelow(
  */
 export function edgeWallsTop(ring: readonly P[], z: number, elements: readonly Element[]): number | undefined {
   const tops = elements.flatMap((e) => {
-    if (!isStoreyHeightWall(e) || level(e) !== z
-      || !ring.some((a, i) => liesAlong(e.coordinates[0]!, e.coordinates[1]!, a, ring[(i + 1) % ring.length]!))) return [];
-    const top = storedWallTop(e);
+    if (!isStoreyHeightWall(e) || level(e) !== z) return [];
+    const [p, q] = [e.coordinates[0]!, e.coordinates[1]!];
+    const run = ring.map((a, i) => runAlong(p, q, a, ring[(i + 1) % ring.length]!)).find((found) => found);
+    if (!run) return [];
+    // At the middle of the run: its ends can be at a step.
+    const middle = (run[0] + run[1]) / 2;
+    const top = storedWallTop(e, [middle, middle]);
     return top === undefined ? [] : [top];
   });
   let best: { value: number; count: number } | undefined;

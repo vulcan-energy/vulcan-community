@@ -14,7 +14,7 @@ export const VULCAN_WRITER_METADATA_KEY = 'VulcanWriter';
  * and give that fault's open fix the new number (`fixedInWriter`). A test keeps it equal to the
  * highest `fixedInWriter`.
  */
-export const CURRENT_VULCAN_WRITER = 40;
+export const CURRENT_VULCAN_WRITER = 44;
 
 /** The Metadata row Save writes for `writer`. */
 export const writerRow = (writer: number): string => `${VULCAN_WRITER_METADATA_KEY},${writer},,,,,,,,,,,,,`;
@@ -48,7 +48,7 @@ type OpenFix =
  * 1. Values: role, junction and room names; a roof per part of the storey; roofs saved as their parameters drawn
  *    (`roofPartsFromParametersOnOpen`); mean heights; roofs off their storey; repeated corners; lowered rooms with their
  *    walls; lifted roofs; the floor zone of walls round a void, then of walls a storey is over in part
- *    (`voidFloorZoneOnOpen`, `partFloorZoneOnOpen`).
+ *    (`voidFloorZoneOnOpen`, `partFloorZoneOnOpen`, `splitWallTopsOnOpen`).
  * 2. The redraw (`redrawFittedRoofsOnOpen`), roof by roof, cause by cause, each cause gated by its own writer below: an
  *    older fit, steps, short walls, tallest wall, flat roofs, walls in line, edge kinds, loft cuts, walls above a lower slope, faulty fits, and
  *    walls the floor zone stepped.
@@ -127,14 +127,14 @@ export const OPEN_FIXES = {
   dormerCentresOnOpen: { fixedInWriter: 14 },
   // A fitted roof's slopes over the loft are cut where the floors under it meet: an earlier draw kept each whole over two floors or more.
   loftFloorCutOnOpen: { fixedInWriter: 15 },
-  // Walls under a storey whose walls close no outline (round a void) have the floor zone: an earlier editor read no storey over them.
-  voidFloorZoneOnOpen: { fixedInWriter: 16 },
+  // Walls under a storey set in by 50 to 100 mm (writer 43 and before), or whose walls close no outline (round a void, writer 15 and before), have the floor zone: an earlier editor read no storey over them.
+  voidFloorZoneOnOpen: { fixedInWriter: 44 },
   // A room under a roof that slopes one way: an earlier editor drew it as if under slopes on two sides. The draw on open draws it again; this names its pitch before and after.
   oneSlopeRoomsOnOpen: { fixedInWriter: 17 },
   // A wall a storey above is over in part steps its top: an earlier editor gave it the floor zone over its whole length or none of it.
   partFloorZoneOnOpen: { fixedInWriter: 18 },
-  // A roof on walls that fix stepped is fitted again on them: an earlier editor fitted it on the walls whole.
-  steppedWallRoofsOnOpen: { fixedInWriter: 18 },
+  // A roof on walls that fix, or `splitWallTopsOnOpen`, stepped is fitted again on them: an earlier editor fitted it on the walls whole.
+  steppedWallRoofsOnOpen: { fixedInWriter: 42 },
   // An estimated tree group carries the tree mark: an earlier estimate named it "Tree N" only, so 3D drew it as a building.
   estimatedTreesOnOpen: { fixedInWriter: 19 },
   // A roof over walls in line whose edge types differ is fitted again with each: an earlier editor drew the longest wall's over them all.
@@ -188,9 +188,14 @@ export const OPEN_FIXES = {
   heatSourceKeysOnOpen: { fixedInWriter: 38 },
   // An existing building's windows followed another ground floor in an earlier converter (a base height below 0 over a basement): `securityRisksOnOpen` lists each window that changes.
   releasedGroundFloor: { fixedInWriter: 39 },
-  // A ground floor's exposed perimeter that is not marked as typed is the length of the outside walls round it.
-  groundPerimetersOnOpen: { fixedInWriter: 40 },
+  // A ground floor's exposed perimeter that is not marked as typed is the length of the outside walls round it, less the opening of a bay, which an editor before 43 counted.
+  groundPerimetersOnOpen: { fixedInWriter: 43 },
+  // A conservatory's roof states the top of its walls as its eaves: an earlier estimate left out the height of their base.
+  conservatoryRoofEavesOnOpen: { fixedInWriter: 41 },
+  // A wall split for a bay or conservatory has the floor zone only under a floor, the wall over the part too: an earlier editor gave it by the pieces.
+  splitWallTopsOnOpen: { fixedInWriter: 42 },
   // Every open.
+  wallsOverPartsOnOpen: { everyOpen: 'a bay or conservatory whose wall this open made higher (`splitWallTopsOnOpen`, or a room in the roof drawn from its measurements) gets the outside wall over it that the file has not' },
   securityRisksOnOpen: { everyOpen: 'an earlier editor, a batch edit of a released version or an outside tool saves a window with a security risk that the assessor did not choose: it goes, and the converter gives the window its value from its storey in the building' },
   sectionWidthsOnOpen: { everyOpen: 'a window with one glazing section is that section, so a width on it, as an earlier editor, an outside tool or a hand edit writes it, goes' },
   roofWallConstructionsOnOpen: { everyOpen: 'an earlier editor or an outside tool saves a roof\'s wall with other values than its storey wall, or with part of them: one that states nothing apart from that wall takes all of its construction, and one that does is marked as having its own' },
@@ -203,7 +208,8 @@ export const OPEN_FIXES = {
   placeDoorsOnTheirWalls: { everyOpen: 'a door an earlier editor drew was saved with no base: it takes the foot of its wall, where it always stood' },
   placeWallsWithoutBase: { everyOpen: 'a blank wall base, as an outside tool or a hand edit writes it, takes its storey\'s base' },
   rederiveContextShadingFromDrawing: { everyOpen: 'external shading is derived from its drawing' },
-  fillLayerMaterialProperties: { everyOpen: 'a build-up layer that states no material properties takes the library\'s' },
+  materialLinksOutOnOpen: { fixedInWriter: 44 },
+  fillLayerMaterialProperties: { everyOpen: 'a build-up layer that states no material properties, or a former density, takes the library\'s' },
   refitDerivedFabricValues: { everyOpen: 'the values a build-up gives are derived from its layers' },
   elementColumnsOnOpen: { everyOpen: 'a column another tool writes is judged by the pinned target\'s schema' },
 } as const satisfies Record<string, OpenFix>;

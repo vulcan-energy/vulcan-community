@@ -17,10 +17,16 @@ export type SearchableDescribedOption = {
   asideLabel?: string;
   /** Extra text matched by search only (not shown). */
   searchText?: string;
+  /** The value of `aside`. A search that finds nothing as typed then finds the options by its words, the nearest figure first. */
+  figure?: number;
+  /** `addNew` also changes this option: Edit is in its row. */
+  isEditable?: boolean;
 };
 
 type Section = {
   title?: string;
+  /** With `collapsibleSections`: open from the start. */
+  startsOpen?: boolean;
   options: SearchableDescribedOption[];
 };
 
@@ -44,9 +50,11 @@ interface SearchableDescribedSelectProps {
   /** Use when the control sits inside a high z-index modal (dropdown is portaled to `document.body`). */
   menuZIndex?: number;
   /** Renders below the scrollable options (e.g. compact “add custom” row). Stays inside the menu panel. */
-  menuFooter?: React.ReactNode;
-  /** Increment (e.g. after a footer action) to programmatically close the menu. */
-  closeMenuSignal?: number;
+  menuFooter?: (close: () => void) => React.ReactNode;
+  /** The form that adds the typed text to the list, or changes an option (`edited`): `Add "text"` is under the options, and the form takes their place. */
+  addNew?: (text: string, close: () => void, edited?: string) => React.ReactNode;
+  /** `addNew` also changes the chosen option: Edit is beside the control, with the list closed. */
+  isValueEditable?: boolean;
   /** Use the shared native dropdown visual treatment while keeping the searchable portaled menu. */
   triggerVariant?: 'default' | 'standard';
   /** Match the shared control sizes when the trigger sits in a dense table. */
@@ -70,6 +78,9 @@ interface SearchableDescribedSelectProps {
   menuBoundsSelector?: string;
   /** Long option names wrap to two lines at regular weight, and every row keeps a tick slot so figures align. */
   wrapOptionLabels?: boolean;
+  /** Shown after the chosen name, and whole when the name is cut. */
+  valueSuffix?: string;
+  onOpen?: () => void;
   /** The listbox's accessible name when the trigger has no `aria-label` (the trigger then names the value). */
   listboxLabel?: string;
 }
@@ -78,9 +89,9 @@ const focusOnMount = (node: HTMLElement | null) => node?.focus();
 const scrollActiveOptionIntoView = (node: HTMLElement | null) =>
   node?.scrollIntoView?.({ block: 'nearest' });
 
-/** Text as the search compares it: its words, with one space between them ("0.04" stays one, "50mm" is "50 mm"). */
+/** Text as the search compares it: its words, with one space between them ("0.04" stays one, "50mm" is "50 mm", and "kg/m²" is "kg/m³"). */
 const searchWords = (text: string) =>
-  text.toLowerCase().replace(/[^\p{L}\p{N}.]+|\.(?!\d)/gu, ' ').replace(/(\d)(?=\p{L})/gu, '$1 ').trim();
+  text.toLowerCase().replace(/[^\p{L}\p{Nd}.]+|\.(?!\d)/gu, ' ').replace(/(\d)(?=\p{L})/gu, '$1 ').trim();
 
 /**
  * How well `option` matches the search: 2 with the whole phrase in its label, 1 with the phrase elsewhere or every word
@@ -90,11 +101,34 @@ const searchWords = (text: string) =>
 function matchRank(option: SearchableDescribedOption, query: string): 0 | 1 | 2 {
   const phrase = searchWords(query);
   const name = searchWords(`${option.label} ${option.searchText || ''}`);
-  const all = `${name} ${searchWords(`${option.value} ${option.description || ''}`)}`;
+  const all = `${name} ${searchWords(`${option.value} ${option.description || ''} ${option.aside || ''} ${option.asideUnit || ''}`)}`;
   if (` ${searchWords(option.label)}`.includes(` ${phrase}`)) return 2;
-  if (phrase.length > 2 && all.includes(phrase)) return 1;
+  // Three letters are the start of a word: "eps" is not in "sheeps".
+  const has = (text: string, words: string) => (words.length > 3 ? text.includes(words) : ` ${text}`.includes(` ${words}`));
+  if (phrase.length > 2 && has(all, phrase)) return 1;
   // The words as typed: "35kw" is one, and can be in the description.
-  return query.split(/\s+/).map(searchWords).every((word) => (word.length > 2 ? all.includes(word) : ` ${name}`.includes(` ${word}`))) ? 1 : 0;
+  return query.split(/\s+/).map(searchWords).every((word) => has(word.length > 2 ? all : name, word)) ? 1 : 0;
+}
+
+const inOrder = (sections: Section[], keyOf: (option: SearchableDescribedOption) => number | null) =>
+  sections.map((s) => {
+    const kept = s.options.flatMap((option) => { const key = keyOf(option); return key === null ? [] : [{ option, key }]; }).sort((a, b) => a.key - b.key);
+    return { ...s, options: kept.map(({ option }) => option), key: kept[0]?.key ?? 0 };
+  }).filter((s) => s.options.length > 0).sort((a, b) => a.key - b.key);
+
+/** The options that match, the best first. A product code or a size ("GA4000", "100mm") that no option has is left out, where the options have figures. */
+function searched(sections: Section[], typed: string): Section[] {
+  const query = typed.replace(/(\d),(\d)/g, '$1.$2').replace(/λ/g, ' ');
+  const found = inOrder(sections, (option) => -matchRank(option, query) || null);
+  if (found.length > 0 || !/\d/.test(query)) return found;
+  const words = query.trim().split(/\s+/);
+  const text = words.filter((word) => !/\d/.test(word)).join(' ');
+  const figure = Number(words.find((word) => /^\d*\.\d+$/.test(word)) ?? NaN);
+  return inOrder(sections, (option) => {
+    if (option.figure === undefined) return null;
+    const apart = Number.isNaN(figure) ? 0 : Math.abs(option.figure - figure);
+    return (text ? matchRank(option, text) > 0 : apart <= 0.15 * figure) ? apart : null;
+  });
 }
 
 export const SearchableDescribedSelect: React.FC<SearchableDescribedSelectProps> = ({
@@ -111,7 +145,8 @@ export const SearchableDescribedSelect: React.FC<SearchableDescribedSelectProps>
   collapsibleSections = false,
   menuZIndex = 50,
   menuFooter,
-  closeMenuSignal,
+  addNew,
+  isValueEditable = false,
   triggerVariant = 'default',
   triggerSize = 'md',
   menuMinWidth = 560,
@@ -122,6 +157,8 @@ export const SearchableDescribedSelect: React.FC<SearchableDescribedSelectProps>
   defaultOpen = false,
   menuBoundsSelector,
   wrapOptionLabels = false,
+  valueSuffix = '',
+  onOpen,
   listboxLabel,
 }) => {
   const selectedValueId = useId();
@@ -131,12 +168,14 @@ export const SearchableDescribedSelect: React.FC<SearchableDescribedSelectProps>
   const [openChosen, setIsOpen] = useState<boolean | null>(null);
   const isOpen = openChosen ?? defaultOpen;
   const [searchQuery, setSearchQuery] = useState('');
+  /** `addNew` shows in place of the options, for a new one or for the one with this value. */
+  const [form, setForm] = useState<{ edited?: string } | null>(null);
+  const isAdding = form !== null;
   /** null until the keyboard or pointer moves: the current answer, else the first match. */
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const [expandedSectionIndices, setExpandedSectionIndices] = useState<Set<number>>(() => new Set());
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const prevCloseMenuSignal = useRef<number | undefined>(undefined);
   const [menuPosition, setMenuPosition] = useState<{
     x: number;
     top?: number;
@@ -161,14 +200,7 @@ export const SearchableDescribedSelect: React.FC<SearchableDescribedSelectProps>
 
   const filteredSections = useMemo(() => {
     if (!searchable || !normalizedNeedle) return sections;
-    return sections
-      .map((s) => {
-        const ranked = s.options.map((option) => ({ option, rank: matchRank(option, searchQuery) }))
-          .filter(({ rank }) => rank > 0).sort((a, b) => b.rank - a.rank);
-        return { ...s, options: ranked.map(({ option }) => option), rank: ranked[0]?.rank ?? 0 };
-      })
-      .filter((s) => s.rank > 0)
-      .sort((a, b) => b.rank - a.rank);
+    return searched(sections, searchQuery);
   }, [sections, searchable, normalizedNeedle, searchQuery]);
 
   const totalFilteredCount = useMemo(
@@ -196,7 +228,7 @@ export const SearchableDescribedSelect: React.FC<SearchableDescribedSelectProps>
   const selectedSectionIndices = useMemo(() => {
     const next = new Set<number>();
     sections.forEach((section, index) => {
-      if (section.options.some((option) => option.value === value)) next.add(index);
+      if (section.startsOpen || section.options.some((option) => option.value === value)) next.add(index);
     });
     return next;
   }, [sections, value]);
@@ -231,6 +263,7 @@ export const SearchableDescribedSelect: React.FC<SearchableDescribedSelectProps>
 
   const closeMenu = useCallback(() => {
     setIsOpen(false);
+    setForm(null);
     setSearchQuery('');
   }, []);
 
@@ -240,13 +273,24 @@ export const SearchableDescribedSelect: React.FC<SearchableDescribedSelectProps>
     triggerRef.current?.focus();
   }, [closeMenu]);
 
+  // The form that adds an option gives the keyboard back to the trigger as it goes.
+  useEffect(() => {
+    const trigger = triggerRef.current;
+    return isAdding ? () => trigger?.focus() : undefined;
+  }, [isAdding]);
+
   const openMenu = () => {
     setSearchQuery('');
     setExpandedSectionIndices(selectedSectionIndices);
     setActiveIndex(null);
     setIsPositioned(false);
     setIsOpen(true);
+    onOpen?.();
   };
+
+  const typed = searchQuery.trim();
+  // Also for a name that the list has: the product can have other values.
+  const canAdd = !!addNew && !!typed;
 
   const handleMenuKeyDown = (event: React.KeyboardEvent) => {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -256,26 +300,17 @@ export const SearchableDescribedSelect: React.FC<SearchableDescribedSelectProps>
       setActiveIndex((activeIndexInRange + step + navigableOptions.length) % navigableOptions.length);
     } else if (event.key === 'Enter') {
       event.preventDefault();
-      if (!activeOption) return;
+      if (!activeOption) {
+        if (canAdd) setForm({});
+        return;
+      }
       onChange(activeOption.value);
       closeMenuToTrigger();
-    } else if (event.key === 'Tab' && !menuFooter && !collapsibleSections) {
+    } else if (event.key === 'Tab' && !menuFooter && !canAdd && !collapsibleSections) {
       // Nothing else in the menu takes focus: Tab moves on from the trigger.
       closeMenuToTrigger();
     }
   };
-
-  useEffect(() => {
-    if (closeMenuSignal === undefined) return;
-    if (prevCloseMenuSignal.current === undefined) {
-      prevCloseMenuSignal.current = closeMenuSignal;
-      return;
-    }
-    if (closeMenuSignal !== prevCloseMenuSignal.current) {
-      prevCloseMenuSignal.current = closeMenuSignal;
-      closeMenu();
-    }
-  }, [closeMenu, closeMenuSignal]);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -290,11 +325,18 @@ export const SearchableDescribedSelect: React.FC<SearchableDescribedSelectProps>
 
   useEffect(() => {
     const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') closeMenuToTrigger();
+      if (event.key !== 'Escape') return;
+      // The list alone takes the key: the window or the drawing behind it stays as it is. A key in another field is for that field too.
+      const field = event.target instanceof HTMLElement ? event.target.closest('input, textarea') : null;
+      if (!field || menuRef.current?.contains(field)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      closeMenuToTrigger();
     };
     if (isOpen) {
-      document.addEventListener('keydown', handleEscape);
-      return () => document.removeEventListener('keydown', handleEscape);
+      window.addEventListener('keydown', handleEscape, true);
+      return () => window.removeEventListener('keydown', handleEscape, true);
     }
   }, [closeMenuToTrigger, isOpen]);
 
@@ -358,7 +400,7 @@ export const SearchableDescribedSelect: React.FC<SearchableDescribedSelectProps>
   const usesStandardTrigger = triggerVariant === 'standard';
 
   return (
-    <div style={{ position: 'relative', minWidth }}>
+    <div style={{ position: 'relative', minWidth, ...(isValueEditable ? { display: 'flex', alignItems: 'center', gap: 8 } : {}) }}>
       <button
         id={id}
         type="button"
@@ -399,11 +441,14 @@ export const SearchableDescribedSelect: React.FC<SearchableDescribedSelectProps>
           usesStandardTrigger
             ? {
                 width: '100%',
+                // It gives way to Edit, and cuts the name.
+                minWidth: 0,
                 textAlign: 'left',
                 cursor: disabled ? 'not-allowed' : 'pointer',
               }
             : {
                 width: '100%',
+                minWidth: 0,
                 fontFamily: 'var(--font-family)',
                 fontSize: 'var(--font-size-sm)',
                 fontWeight: 'var(--font-weight-normal)',
@@ -438,15 +483,11 @@ export const SearchableDescribedSelect: React.FC<SearchableDescribedSelectProps>
       >
         <span
           id={ariaLabelledBy ? selectedValueId : undefined}
-          style={{
-            display: 'block',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-          }}
-          title={selectedLabel || placeholder}
+          style={{ display: 'flex', minWidth: 0, whiteSpace: 'pre' }}
+          title={`${selectedLabel || placeholder}${valueSuffix}`}
         >
-          {selectedLabel || placeholder}
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{selectedLabel || placeholder}</span>
+          {valueSuffix}
         </span>
         {!usesStandardTrigger && (
           <span aria-hidden="true" style={{ color: 'var(--text-secondary)', flexShrink: 0 }}>
@@ -454,6 +495,12 @@ export const SearchableDescribedSelect: React.FC<SearchableDescribedSelectProps>
           </span>
         )}
       </button>
+      {isValueEditable && !disabled && (
+        <button type="button" className="field-source-note__link" aria-label={`Edit ${selectedLabel}`} style={{ flexShrink: 0 }} onClick={() => {
+          openMenu();
+          setForm({ edited: value });
+        }}>Edit</button>
+      )}
 
       {isOpen && !disabled && ReactDOM.createPortal(
         <div
@@ -477,7 +524,8 @@ export const SearchableDescribedSelect: React.FC<SearchableDescribedSelectProps>
             pointerEvents: isPositioned ? 'auto' : 'none',
           }}
         >
-          {searchable && (
+          {form && <div style={{ overflow: 'auto', padding: 12 }}>{addNew?.(typed, closeMenu, form.edited)}</div>}
+          {searchable && !isAdding && (
             <div style={{ padding: 10, borderBottom: '1px solid var(--border)' }}>
               <input
                 type="text"
@@ -507,7 +555,7 @@ export const SearchableDescribedSelect: React.FC<SearchableDescribedSelectProps>
             </div>
           )}
 
-          <div
+          {!isAdding && <div
             ref={searchable ? undefined : focusOnMount}
             id={listboxId}
             role="listbox"
@@ -598,7 +646,7 @@ export const SearchableDescribedSelect: React.FC<SearchableDescribedSelectProps>
                       section.options.map((opt) => {
                         const isSelected = opt.value === value;
                         const isActive = opt === activeOption;
-                        return (
+                        const option = (
                           <button
                             key={opt.value}
                             id={`${optionIdPrefix}-${navigableIndex.get(opt)}`}
@@ -674,14 +722,20 @@ export const SearchableDescribedSelect: React.FC<SearchableDescribedSelectProps>
                             )}
                           </button>
                         );
+                        return opt.isEditable ? (
+                          <div key={opt.value} role="presentation" style={{ display: 'flex', alignItems: 'center' }}>
+                            {option}
+                            <button type="button" className="btn btn-ghost btn-small" aria-label={`Edit ${opt.label}`} style={{ flexShrink: 0, marginRight: 8 }} onClick={() => setForm({ edited: opt.value })}>Edit</button>
+                          </div>
+                        ) : option;
                       })}
                   </div>
                 );
               })
             )}
-          </div>
+          </div>}
 
-          {menuFooter && (
+          {(menuFooter || canAdd) && !isAdding && (
             <div
               role="presentation"
               onMouseDown={(e) => e.stopPropagation()}
@@ -691,7 +745,8 @@ export const SearchableDescribedSelect: React.FC<SearchableDescribedSelectProps>
                 background: 'var(--bg-secondary)',
               }}
             >
-              {menuFooter}
+              {canAdd && <button type="button" className="btn btn-ghost btn-small" onClick={() => setForm({})}>{`Add "${typed}"`}</button>}
+              {menuFooter?.(closeMenu)}
             </div>
           )}
         </div>

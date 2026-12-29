@@ -18,7 +18,6 @@ vi.mock('../../lib/assemblyLibrary', () => ({
 }));
 
 import { AssemblyLayers } from '../AssemblyLayers';
-import { layerWithOwnMaterial, ownMaterials } from '../../lib/assemblyUserLibrary';
 import { computePatchFromSavedAssembly, NO_ASSEMBLY_FABRIC_CALCULATOR } from '../../lib/multiSelectAssemblyApply';
 import { setAssemblyFabricCalculator } from '../../lib/assemblyFabric';
 import { fakeAssemblyFabric, registerFakeAssemblyFabric } from '../../lib/__tests__/fakeAssemblyFabric';
@@ -83,6 +82,14 @@ const twoCavityWall: AssemblyExample = {
     { kind: 'solid', materialId: SOFTWOOD, thickness_m: 0.02 },
   ],
 };
+const cladWall: AssemblyExample = {
+  id: 'user:asm:clad', name: 'Brick-clad frame', elementType: 'wall', sourceType: 'user',
+  layers: [
+    { kind: 'solid', materialId: 'insulation', thickness_m: 0.14 },
+    { kind: 'cavity', ventilation: 'unventilated', gap_thickness_m: 0.05, surface_emissivity: 'high' },
+    { kind: 'solid', materialId: 'brick', thickness_m: 0.1 },
+  ],
+};
 const groundFloor: AssemblyExample = {
   id: 'user:asm:floor', name: 'Insulated floor', elementType: 'ground_floor', sourceType: 'user',
   layers: [{ kind: 'solid', materialId: 'insulation', thickness_m: 0.15 }],
@@ -101,10 +108,11 @@ const library = {
     ['glass', material('glass', '4mm Clear Float Cladding', 1)],
     ['insulation', material('insulation', 'Insulation', 0.04)],
     [SOFTWOOD, material(SOFTWOOD, 'Softwood', 0.13)],
+    ['brick', material('brick', 'Brick', 0.77)],
   ]),
   cavityResistanceByType: new Map(),
   cavityRows: [],
-  examples: [sampleWall, wall, thinWall, roof, ventedRoof, groundFloor, suspendedFloor],
+  examples: [sampleWall, wall, thinWall, cladWall, roof, ventedRoof, groundFloor, suspendedFloor],
   materialCategories: [],
 } as BundledAssemblyLibrary;
 
@@ -115,6 +123,7 @@ const layersOf = (props: Partial<React.ComponentProps<typeof AssemblyLayers>>) =
     opaqueSubtype="wall"
     onApply={() => {}}
     workspaceResourcePort={workspacePort}
+    onAddMaterial={() => {}}
     {...props}
   />
 );
@@ -138,7 +147,7 @@ const layersApplied = (onApply: Mock) =>
 
 function chooseMaterial(row: number, name: string) {
   fireEvent.click(screen.getByRole('button', { name: `Layer ${row} material` }));
-  fireEvent.change(screen.getByLabelText('Filter materials…'), { target: { value: name } });
+  fireEvent.change(screen.getByLabelText('Search name or λ'), { target: { value: name } });
   fireEvent.click(screen.getByRole('option', { name: new RegExp(name) }));
 }
 
@@ -183,93 +192,131 @@ describe('AssemblyLayers editing', () => {
     expect(screen.queryByRole('button', { name: 'Layer 1 material' })).not.toBeInTheDocument();
   });
 
-  it('an open row shows its conductivity and how R follows from it', async () => {
+  it('open layers take the values of a library that the model reloads', async () => {
+    const onApply = vi.fn();
+    const { rerender } = render(layersOf({ onApply, modelLibrary: library }));
+    await screen.findByRole('button', { name: 'Search assemblies…' });
+    const updated = { ...library, materialsById: new Map(library.materialsById).set('insulation', material('insulation', 'Insulation', 0.03)) };
+    rerender(layersOf({ onApply, modelLibrary: updated }));
+    await pick('Insulated wall');
+    expect(layersApplied(onApply)[0]).toMatchObject({ lambda_W_mK: 0.03 });
+  });
+
+  it('an open row shows its conductivity', async () => {
     renderLayers();
     await pick('Insulated wall');
     fireEvent.click(screen.getByRole('button', { name: 'Insulation' }));
-    expect(await screen.findByText('λ 0.04 W/m·K · R = 0.2 m ÷ 0.04 = 5.00')).toBeInTheDocument();
-    // Every row's R says the same on hover.
-    expect(document.querySelector('[data-layer-row="Layer 1"] [data-layer-r]')).toHaveAttribute('title', 'R = 0.2 m ÷ 0.04 = 5.00 m²·K/W');
+    expect(await screen.findByText('λ 0.04 W/m·K')).toBeInTheDocument();
+    expect(document.querySelector('[data-layer-row="Layer 1"] [data-layer-r]')).toHaveAttribute('title', 'R (m²·K/W)');
   });
 
-  describe('a material of the assessor\'s own', () => {
-    const type = (field: string, text: string) => {
-      const input = screen.getByLabelText(`Layer 1 ${field}`);
-      fireEvent.change(input, { target: { value: text } });
-      fireEvent.blur(input);
-      return input;
-    };
-    const openOwn = async (props: Parameters<typeof renderLayers>[0] = {}) => {
-      const onApply = renderLayers(props);
+  describe('a material of the assessor\'s own, from the one in the layer', () => {
+    /** Edit beside the material of the layer, these values, and Add. */
+    const addFrom = async (values: Record<string, string>) => {
+      const onAddMaterial = vi.fn();
+      const onApply = renderLayers({ onAddMaterial });
       await pick('Insulated wall');
       fireEvent.click(screen.getByRole('button', { name: 'Insulation' }));
-      fireEvent.click(screen.getByRole('button', { name: 'Edit material' }));
-      return onApply;
+      fireEvent.click(screen.getByRole('button', { name: 'Edit Insulation' }));
+      for (const [label, value] of Object.entries(values)) fireEvent.change(screen.getByLabelText(new RegExp(`^${label}`)), { target: { value } });
+      onApply.mockClear();
+      fireEvent.click(screen.getByRole('button', { name: 'Add material' }));
+      return { onApply, onAddMaterial };
     };
 
-    it('starts from the library material, and its λ and name go into the layer, which gives the U-value', async () => {
-      const onApply = await openOwn();
-      expect(layersApplied(onApply)[0]).toMatchObject({ lambda_W_mK: 0.04, density_kg_m3: 500, specific_heat_J_kg_K: 1500 });
-      type('thermal conductivity', '0.05');
-      type('material name', 'Wood fibre');
+    it('has its density and specific heat, and goes into this layer and the materials of the assessor', async () => {
+      const { onApply, onAddMaterial } = await addFrom({ 'Material name': 'Wood fibre', 'Thermal conductivity': '0.045' });
       expect(layersApplied(onApply)).toEqual([{
         kind: 'solid', materialId: expect.stringMatching(/^user:mat:/), thickness_m: 0.2,
-        material_name: 'Wood fibre', material_base: { id: 'insulation', lambda_W_mK: 0.04 }, lambda_W_mK: 0.05, density_kg_m3: 500, specific_heat_J_kg_K: 1500,
+        material_name: 'Wood fibre', material_insulation: 'Other', lambda_W_mK: 0.045, density_kg_m3: 500, specific_heat_J_kg_K: 1500,
       }]);
-      expect(document.querySelector('[data-layer-conductivity]')).toHaveTextContent('λ 0.05 W/m·K · R = 0.2 m ÷ 0.05 = 4.00');
+      expect(onAddMaterial).toHaveBeenCalledWith(expect.objectContaining({ id: layersApplied(onApply)[0].materialId, name: 'Wood fibre' }));
+      expect(document.querySelector('[data-layer-conductivity]')).toHaveTextContent('λ 0.045 W/m·K');
+      expect(document.querySelector('[data-layer-conductivity]')).not.toHaveTextContent('R =');
+      expect(screen.queryByText('Density or specific heat missing: click Edit.')).not.toBeInTheDocument();
     });
 
-    it.each(['', '0', '-0.04', '501', 'abc', '0,04'])('refuses a λ of "%s" with its fix, and the layer keeps its λ', async (text) => {
-      const onApply = await openOwn();
-      const calls = onApply.mock.calls.length;
-      const input = type('thermal conductivity', text);
-      expect(screen.getByText('Enter a thermal conductivity above 0, up to 500 W/m·K, with a point for decimals.')).toBeInTheDocument();
-      expect(input).toHaveValue(text);
-      expect(onApply).toHaveBeenCalledTimes(calls);
+    it('is no insulation with a λ that is not that of one', async () => {
+      const { onApply } = await addFrom({ 'Thermal conductivity': '0.5' });
+      expect(layersApplied(onApply)[0]).not.toHaveProperty('material_insulation');
     });
 
-    it('a refused λ goes when another value of the material changes, also by Undo', async () => {
-      const onApply = await openOwn();
-      const before = onApply.mock.calls.at(-1)![0].vulcan_assembly_v1;
-      cleanup();
-      const own = { ...before, assemblySnapshot: { ...before.assemblySnapshot, layers: [layerWithOwnMaterial(before.assemblySnapshot.layers[0], { ...ownMaterials(before.assemblySnapshot.layers)[0]!, name: 'Wood fibre' })] } };
-      const view = render(layersOf({ appliedEnvelope: own }));
-      fireEvent.click(await screen.findByRole('button', { name: 'Wood fibre' }));
-      type('thermal conductivity', '-1');
-      view.rerender(layersOf({ appliedEnvelope: before }));
-      expect(screen.getByLabelText('Layer 1 thermal conductivity')).toHaveValue('0.04');
-    });
-
-    it('a density that is not known gives no heat capacity, and says what to enter', async () => {
-      const onApply = await openOwn();
-      expect(onApply.mock.calls.at(-1)![0].areal_heat_capacity).toBeDefined();
-      type('density', '');
-      expect(layersApplied(onApply)[0]).not.toHaveProperty('density_kg_m3');
+    it.each(['Density', 'Specific heat capacity'])('with no %s gives no heat capacity, and the layer says where to enter it', async (label) => {
+      const { onApply } = await addFrom({ [label]: '' });
       expect(onApply.mock.calls.at(-1)![0].areal_heat_capacity).toBeUndefined();
-      expect(screen.getByText("Enter both, or the element's heat capacity.")).toHaveAttribute('title', "Enter the density and the specific heat capacity, or enter the element's heat capacity.");
+      expect(screen.getByText('Density or specific heat missing: click Edit.')).toBeInTheDocument();
     });
 
     it('opens again with its name in a workspace whose library lacks it, and a library material takes its place', async () => {
-      const saved = await openOwn();
-      type('material name', 'Wood fibre');
-      type('thermal conductivity', '0.05');
+      const { onApply: saved } = await addFrom({ 'Material name': 'Wood fibre', 'Thermal conductivity': '0.045' });
       cleanup();
       const onApply = renderLayers({ appliedEnvelope: saved.mock.calls.at(-1)![0].vulcan_assembly_v1 });
       fireEvent.click(await screen.findByRole('button', { name: 'Wood fibre' }));
-      expect(screen.getByLabelText('Layer 1 thermal conductivity')).toHaveValue('0.05');
+      expect(document.querySelector('[data-layer-conductivity]')).toHaveTextContent('λ 0.045 W/m·K');
       chooseMaterial(1, 'Softwood');
       expect(layersApplied(onApply)).toEqual([{ kind: 'solid', materialId: SOFTWOOD, thickness_m: 0.2, lambda_W_mK: 0.13, density_kg_m3: 500, specific_heat_J_kg_K: 1500 }]);
     });
 
     it('goes into the library with a saved build-up, which names it by id', async () => {
-      await openOwn();
-      type('thermal conductivity', '0.05');
+      await addFrom({ 'Thermal conductivity': '0.045' });
       fireEvent.click(screen.getByRole('button', { name: 'Search assemblies…' }));
       fireEvent.click(screen.getByRole('button', { name: 'Save these layers as a build-up' }));
       await waitFor(() => expect(assemblyLibraryMocks.upsert).toHaveBeenCalled());
       const { id } = assemblyLibraryMocks.upsertMaterial.mock.calls[0]![0];
-      expect(assemblyLibraryMocks.upsertMaterial.mock.calls[0]![0]).toMatchObject({ name: 'Insulation', lambda_W_mK: 0.05 });
+      expect(assemblyLibraryMocks.upsertMaterial.mock.calls[0]![0]).toMatchObject({ name: 'Insulation', lambda_W_mK: 0.045 });
       expect(assemblyLibraryMocks.upsert.mock.calls[0]![0].layers[0].materialId).toBe(id);
+    });
+  });
+
+  describe('a material that is not in the list', () => {
+    it('comes after the materials of the assessor, those of the model and the air gaps in the list', async () => {
+      const own = { ...material('user:mat:1', 'Hemp board', 0.05) };
+      renderLayers({ modelLibrary: { ...library, materialsById: new Map(library.materialsById).set(own.id, own), inModel: new Set(['brick']) } });
+      await pick('Insulated wall');
+      fireEvent.click(screen.getByRole('button', { name: 'Insulation' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Layer 1 material' }));
+      expect(within(screen.getByRole('listbox')).getAllByRole('group').map((group) => group.getAttribute('aria-label'))).toEqual(['Yours', 'In this model', 'Air gaps', 'Other materials']);
+      expect(within(screen.getByRole('listbox')).getAllByRole('option').map((option) => option.textContent)).toEqual([expect.stringMatching(/^Hemp board/), expect.stringMatching(/^Brick/), expect.stringMatching(/^Insulation/)]);
+    });
+
+    const add = async (typed: string) => {
+      const onAddMaterial = vi.fn();
+      const onApply = renderLayers({ onAddMaterial });
+      await pick('Insulated wall');
+      fireEvent.click(screen.getByRole('button', { name: 'Insulation' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Layer 1 material' }));
+      fireEvent.change(screen.getByLabelText('Search name or λ'), { target: { value: typed } });
+      fireEvent.click(screen.getByRole('button', { name: `Add "${typed}"` }));
+      onApply.mockClear();
+      return { onApply, onAddMaterial, press: () => fireEvent.click(screen.getByRole('button', { name: 'Add material' })) };
+    };
+
+    it('is added from the list: the layer takes its values, and what is needed is asked, not filled in', async () => {
+      const { onApply, onAddMaterial, press } = await add('Hemp board');
+      expect(screen.getByLabelText('Material name')).toHaveValue('Hemp board');
+      expect(screen.getByLabelText(/^Thermal conductivity/)).toHaveValue('');
+      press();
+      expect(screen.getByText('Enter a thermal conductivity above 0, up to 500 W/m·K, with a point for decimals.')).toBeInTheDocument();
+      expect(screen.queryByLabelText('Type of insulation')).not.toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText(/^Thermal conductivity/), { target: { value: '0.041' } });
+      press();
+      expect(onAddMaterial).not.toHaveBeenCalled();
+      expect(screen.getByText('Choose the type of insulation.')).toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText('Type of insulation'), { target: { value: 'Mineral wool' } });
+      press();
+      const [[material]] = onAddMaterial.mock.calls as [[MaterialRow]];
+      expect(material).toMatchObject({ name: 'Hemp board', lambda_W_mK: 0.041 });
+      // No density was typed: it is not known, and not that of the layer before.
+      expect(layersApplied(onApply)).toEqual([{ kind: 'solid', materialId: material.id, thickness_m: 0.2, material_name: 'Hemp board', material_insulation: 'Mineral wool', lambda_W_mK: 0.041 }]);
+      expect(screen.queryByRole('form', { name: 'Add a material' })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Layer 1 material' })).toHaveFocus();
+    });
+
+    it('is added again with other values under a name that the list has', async () => {
+      const { onApply, press } = await add('Softwood');
+      fireEvent.change(screen.getByLabelText(/^Thermal conductivity/), { target: { value: '0.14' } });
+      press();
+      expect(layersApplied(onApply)).toMatchObject([{ material_name: 'Softwood', lambda_W_mK: 0.14 }]);
     });
   });
 
@@ -284,17 +331,6 @@ describe('AssemblyLayers editing', () => {
     await user.tab();
     expect(field).toHaveDisplayValue('12.5');
     expect(layersApplied(onApply)[0].thickness_m).toBe(0.0125);
-    expect(document.querySelector('[data-layer-conductivity]')).toHaveTextContent('R = 0.0125 m ÷ 0.04');
-  });
-
-  it('a layer with studs shows its λ only: its R is not thickness ÷ λ', async () => {
-    renderLayers();
-    await pick('Insulated wall');
-    fireEvent.click(screen.getByRole('button', { name: 'Insulation' }));
-    openBridges();
-    fireEvent.change(screen.getByLabelText('Layer 1 framing fraction'), { target: { value: '0.12' } });
-    expect(document.querySelector('[data-layer-conductivity]')).toHaveTextContent(/^λ 0.04 W\/m·K$/);
-    expect(document.querySelector('[data-layer-row="Layer 1"] [data-layer-r]')).toHaveAttribute('title', 'R (m²·K/W)');
   });
 
   it('a "+ Rafters or studs" opened on a removed row does not carry to the row that takes its place', async () => {
@@ -607,6 +643,21 @@ describe('AssemblyLayers editing', () => {
     }
   });
 
+  it('a saved build-up whose material is gone keeps the layer, asks for its material, and gives no value until it has one', async () => {
+    const lost: AssemblyExample = { ...wall, id: 'user:asm:lost', name: 'Lost wall', layers: [
+      { kind: 'solid', materialId: SOFTWOOD, thickness_m: 0.05 }, { kind: 'solid', materialId: 'user:mat:gone', thickness_m: 0.2 },
+    ] };
+    assemblyLibraryMocks.load.mockResolvedValue({ ...library, examples: [...library.examples, lost] });
+    expect(computePatchFromSavedAssembly(lost, library, 'BuildingElementOpaque', 90)).toMatchObject({ patch: {}, errors: [expect.stringMatching(/^Layer 2: /)] });
+    const onApply = renderLayers();
+    await pick('Lost wall');
+    const rows = () => [...document.querySelectorAll('[data-layer-row]')].map((row) => row.textContent);
+    expect(rows()).toHaveLength(2);
+    expect(rows()[1]).toContain('Choose a material');
+    expect(screen.getByRole('alert')).toHaveTextContent('Layer 2: ');
+    expect(onApply).not.toHaveBeenCalled();
+  });
+
   it('rows run inside to outside: + layer at the inside puts the new layer first, and an open row removes', async () => {
     const onApply = renderLayers();
     await pick('Insulated wall');
@@ -646,7 +697,8 @@ describe('AssemblyLayers editing', () => {
           elementPitchDeg={90}
           opaqueSubtype="wall"
           appliedEnvelope={envelope as never}
-          onApply={(patch) => setEnvelope(JSON.parse(JSON.stringify(patch.vulcan_assembly_v1)))}
+          onApply={(patch) => setEnvelope(JSON.parse(JSON.stringify(patch!.vulcan_assembly_v1)))}
+          onAddMaterial={vi.fn()}
           workspaceResourcePort={workspacePort}
         />
       );
@@ -669,6 +721,74 @@ describe('AssemblyLayers editing', () => {
     expect(onApply).not.toHaveBeenCalled();
   });
 
+  /** The element editor, which gives back what was applied: an undo gives back what was there before. */
+  function Editor({ example, seen, ...props }: { example: AssemblyExample; seen: Mock } & Partial<React.ComponentProps<typeof AssemblyLayers>>) {
+    const [envelope, setEnvelope] = React.useState(() => computePatchFromSavedAssembly(example, library, 'BuildingElementOpaque', 90).patch.vulcan_assembly_v1);
+    const [first] = React.useState(envelope);
+    return (
+      <>
+        <button onClick={() => setEnvelope(first)}>Undo</button>
+        {layersOf({ appliedEnvelope: envelope as never, onApply: (patch) => { seen(patch); setEnvelope(JSON.parse(JSON.stringify(patch!.vulcan_assembly_v1))); }, ...props })}
+      </>
+    );
+  }
+  const floorSelect = () => screen.getByLabelText('Floor rests on') as HTMLSelectElement;
+  const floorIsOn = () => floorSelect().selectedOptions[0]?.textContent;
+
+  it('asks which layer the floor rests on where more than one could, keeps the answer, and drops it when that layer is no more the same kind', async () => {
+    const seen = vi.fn();
+    render(<Editor example={cladWall} seen={seen} />);
+    await screen.findByText('Floor rests on');
+    expect(floorIsOn()).toBe('Not stated');
+    const hint = 'Frame: the outermost layer between the studs';
+    expect(screen.getByText(hint)).toBeInTheDocument();
+    fireEvent.change(floorSelect(), { target: { value: '0' } });
+    expect(screen.queryByText(hint)).not.toBeInTheDocument();
+    expect(layersApplied(seen).map((l: object) => 'carriesFloor' in l)).toEqual([true, false, false]);
+    expect(floorIsOn()).toBe('Insulation 140 mm');
+    expect(screen.queryByText('the only layer that can')).not.toBeInTheDocument();
+    // The picker still says which build-up it is.
+    expect(screen.getByRole('button', { name: 'Brick-clad frame' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(floorIsOn()).toBe('Not stated');
+    fireEvent.change(floorSelect(), { target: { value: '0' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Insulation' }));
+    chooseMaterial(1, 'Softwood');
+    expect(JSON.stringify(layersApplied(seen))).not.toContain('carriesFloor');
+  });
+
+  it('fills in the only layer that a floor can rest on, says so, and stores no choice', async () => {
+    const seen = vi.fn();
+    render(<Editor example={wall} seen={seen} />);
+    expect(await screen.findByText('the only layer that can')).toBeInTheDocument();
+    expect(floorIsOn()).toBe('Insulation 200 mm');
+    expect(seen).not.toHaveBeenCalled();
+  });
+
+  it('says what the floor next door rests on, unless both floors rest on the one layer that can', async () => {
+    const seen = vi.fn();
+    const leaf = { kind: 'solid' as const, materialId: 'brick', thickness_m: 0.1 };
+    const twoLeaves: AssemblyExample = { ...wall, id: 'user:asm:leaves', layers: [leaf, { ...leaf, materialId: 'insulation', thickness_m: 0.05 }, leaf] };
+    const { rerender } = render(<Editor key="leaves" example={twoLeaves} seen={seen} elementMode="BuildingElementPartyWall" />);
+    const nextDoor = () => screen.getByLabelText('Next door, floor rests on') as HTMLSelectElement;
+    await screen.findByText('Next door, floor rests on');
+    // The two leaves have one name.
+    expect([floorIsOn(), nextDoor().selectedOptions[0]?.textContent]).toEqual(['Brick 100 mm, layer 1', 'Brick 100 mm, layer 3']);
+    expect([...floorSelect().options].map((o) => o.textContent)).toContain('Insulation 50 mm');
+    expect(screen.getAllByText('the only layer that can')).toHaveLength(2);
+    fireEvent.change(nextDoor(), { target: { value: '0' } });
+    expect(layersApplied(seen).map((l: object) => 'carriesFarFloor' in l)).toEqual([true, false, false]);
+    rerender(<Editor key="one" example={wall} seen={vi.fn()} elementMode="BuildingElementPartyWall" />);
+    expect(await screen.findByText('Floor rests on')).toBeInTheDocument();
+    expect(screen.queryByText('Next door, floor rests on')).not.toBeInTheDocument();
+  });
+
+  it('a roof has no floor on it', async () => {
+    renderLayers({ elementPitchDeg: 35, opaqueSubtype: 'roof' });
+    await pick('Insulated roof');
+    expect(screen.queryByText('Floor rests on')).not.toBeInTheDocument();
+  });
+
   it('a roof over a well-ventilated cavity shows R on the rows inside it, and none on the cavity or the rows outside', async () => {
     renderLayers({ elementPitchDeg: 35, opaqueSubtype: 'roof' });
     await pick('Vented roof');
@@ -688,6 +808,17 @@ describe('AssemblyLayers editing', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Air gap, well ventilated' }));
     expect(screen.queryByText(/Underfloor void/)).not.toBeInTheDocument();
     expect(screen.queryByText('Void type')).not.toBeInTheDocument();
+  });
+
+  it('a saved build-up with fewer layers that does not fit is no removal: the element keeps its layers', async () => {
+    const onApply = renderLayers({ elementMode: 'BuildingElementGround', elementPitchDeg: 180, groundFloorType: 'Suspended_floor' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Search assemblies…' }));
+    fireEvent.click(screen.getByText('Suspended floor'));
+    expect(onApply).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Suspended floor' }));
+    fireEvent.click(screen.getByText('Insulated floor'));
+    expect(screen.getByText('Only layers with a ventilated void apply.')).toBeInTheDocument();
+    expect(onApply).toHaveBeenCalledTimes(1);
   });
 
   it('carries no explanatory copy', async () => {

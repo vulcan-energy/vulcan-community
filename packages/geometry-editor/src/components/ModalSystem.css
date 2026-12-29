@@ -225,6 +225,9 @@ dialog.modal-container {
   font-size: var(--font-size-lg);
   font-weight: 600;
   line-height: 1.2;
+  /* A label with a long name goes on a second line, inside its button. */
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .modal-actions > .btn.btn-secondary:not(.btn-small):not(.btn-sm),

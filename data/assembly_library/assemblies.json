@@ -9,7 +9,7 @@
       "layers": [
         { "kind": "solid", "materialId": "community.starter.board", "thickness_m": 0.0125 },
         { "kind": "solid", "materialId": "community.starter.insulation", "thickness_m": 0.1 },
-        { "kind": "solid", "materialId": "community.starter.masonry", "thickness_m": 0.1 }
+        { "kind": "solid", "materialId": "community.starter.masonry", "thickness_m": 0.1, "carriesFloor": true }
       ]
     },
     {

@@ -33,6 +33,7 @@ export const HEADERLESS = [
   ['packages/geometry-editor/src/geometry/__fixtures__/roofs/', 'AGPL-3.0-only'],
   ['packages/geometry-editor/src/geometry/__fixtures__/conservatory_footprints/', 'AGPL-3.0-only'],
   ['packages/geometry-editor/src/geometry/__fixtures__/drawn_bearings.json', 'AGPL-3.0-only'],
+  ['packages/geometry-editor/src/lib/__tests__/floorZoneSetIn/', 'AGPL-3.0-only'],
   ['apps/geometry-editor/src/assets/ifc/ifcopenshell-0.8.3+34a1bc6-cp313-cp313-emscripten_4_0_9_wasm32.whl.NOTICE.md', 'AGPL-3.0-only'],
   ...['ADDITIONAL_TERMS.md', 'AGENTS.md', 'ATTRIBUTION.md', 'CHANGELOG.md', 'CITATION.cff', 'CLA-ENTITY.md',
     'CLA-INDIVIDUAL.md', 'CODE_OF_CONDUCT.md', 'CONTRIBUTING.md', 'NOTICE', 'PATH_RIGHTS.md', 'README.md',

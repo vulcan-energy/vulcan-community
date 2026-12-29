@@ -164,3 +164,46 @@ describe('creation default assemblies', () => {
     expect(banded.ids).toEqual({ wall: ventilatedWallRow.id });
   });
 });
+
+describe('a build-up with a material that is not in the library', () => {
+  const layers = [
+    { kind: 'solid', materialId: brick.id, thickness_m: 0.1 },
+    { kind: 'solid', materialId: 'user:mat:gone', thickness_m: 0.2 },
+  ];
+  const withRows = (examples: object[]) => ({ ...library, examples: examples as AssemblyExample[] });
+  const stated = { u_value: 0.3, thermal_resistance_construction: 3, mass_distribution_class: 'I: Mass concentrated at internal side', areal_heat_capacity: 'Heavy' };
+  const applied = (element: Element, row: object, id: 'wall' | 'ground_floor') => applyCreationDefaultAssemblyToElement(element,
+    { library: withRows([{ id: 'lost', name: 'Lost', elementType: id, ...row }]), ids: { [id]: 'lost' }, arealHeatCapacity: A7_AREAL_HEAT_CAPACITY_INPUT });
+  const subschema = { required: ['u_value'], properties: { u_value: { type: 'number' } } };
+  const asksForU = (element: Element) => validateElementCore(element, {
+    schemaPort: { ...unavailableGeometrySchemaPort, availability: 'available', getRootSchema: () => null, getSchemaSubtypeForElementData: () => undefined,
+      getElementSubschema: () => subschema, getConditionalRequiredFields: () => [], validateProperty: () => ({ valid: true }), findParameter: () => null } as never,
+    defaultsLookup: { hasDefaultValue: () => false } as never,
+  }).issues.some((issue) => issue.fieldKey === 'u_value');
+
+  it('applies with its layer, takes the former values out, and the element lacks its U-value', () => {
+    const wall = applied(opaque(90, wallLine, stated), { layers }, 'wall');
+    const extra = JSON.parse(JSON.stringify(wall.extra_json)) as Record<string, unknown>;
+    expect(extra).toMatchObject({ vulcan_assembly_v1: { assemblyId: 'lost', assemblySnapshot: { layers: [{ materialId: brick.id }, { materialId: '', thickness_m: 0.2 }] } } });
+    for (const key of Object.keys(stated)) expect(extra).not.toHaveProperty(key);
+    expect(asksForU(wall)).toBe(true);
+    expect(asksForU(applied(opaque(90, wallLine), { layers: [layers[0]] }, 'wall'))).toBe(false);
+  });
+
+  it('does so for a ground floor, whose stored resistance goes', () => {
+    const ground = { ...opaque(180, square, { thermal_resistance_floor_construction: 4 }), type: 'BuildingElementGround', floor_type: 'Slab_no_edge_insulation' } as unknown as Element;
+    const floor = applied(ground, { layers }, 'ground_floor');
+    expect(floor.extra_json).toMatchObject({ thermal_resistance_floor_construction: undefined, vulcan_assembly_v1: { assemblyId: 'lost' } });
+  });
+
+  it('keeps studs whose material is gone, with no material', () => {
+    const studs = { id: 'b', bridgeMaterialId: 'user:mat:gone', definition: { mode: 'framing_fraction', framingFraction: 0.15 } };
+    const wall = applied(opaque(90, wallLine), { layers: [{ ...layers[0], repeatingBridges: [studs] }] }, 'wall');
+    expect(wall.extra_json).toMatchObject({ vulcan_assembly_v1: { assemblySnapshot: { layers: [{ repeatingBridges: [{ ...studs, bridgeMaterialId: '' }] }] } } });
+  });
+
+  it('leaves out a build-up that lacks something else', () => {
+    const wall = opaque(90, wallLine, stated);
+    expect(applied(wall, { layers: [] }, 'wall')).toBe(wall);
+  });
+});

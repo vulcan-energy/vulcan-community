@@ -13,6 +13,10 @@ import { deriveContextShadingCached } from '../contextShadingDerivedCache';
 import { linkLines, type LinkLineModel } from '../linkLines';
 import { linkedPvShading } from '../pvCloseShading';
 import { withPvShadingOff } from '../../components/elementForms/onSiteGeneration';
+import { registerFakeFabricPresets } from './fakeFabricPresets';
+
+// A wall that leaves the floor over it needs the floor zone.
+registerFakeFabricPresets();
 
 // The converter's fixture house: a window on the south wall with an overhang, a tree to the south-east drawn as
 // Context Shading, a heat pump feeding a heating circuit of radiators and a cylinder, and two PV arrays.

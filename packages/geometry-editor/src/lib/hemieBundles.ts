@@ -19,18 +19,19 @@ import { findHostRoofId, panelPlacedAgain } from './pvHostDerivation';
 import { onlyAddsCorners } from './polygonSync';
 import { pointInsidePolygon } from './roofPartSpace';
 import type { Polygon } from 'polygon-clipping';
-import { clipOr, robustClipping, roofProfileAlong, wallTopUnderRoof, type P3 } from './fitRoof';
-import { interpolateProfileHeight, normalizeProfilePoints, profiledFaceMeanHeight, profileInOrder, readProfiledLineFace, sameProfiledLineFace, wallFaceBreakpoints, type ProfilePoint } from './profileLineFace';
+import { clipOr, robustClipping, roofProfileAlong, toSegment, wallTopUnderRoof, type P3 } from './fitRoof';
+import { FLOOR_ZONE_FACE, interpolateProfileHeight, isFloorZoneFace, lineFaceTopRange, normalizeProfilePoints, profiledFaceMeanHeight, profileInOrder, readProfiledLineFace, reverseProfiledLineFace, sameProfiledLineFace, wallFaceBreakpoints, type ProfileLineFace, type ProfilePoint } from './profileLineFace';
 import { drawRoofPart, edgesAfterKindChange, partRoofEpcProblem, roofPartFit, roofParameters, roofPointNow, type RoofParameters } from './roofPart';
 import { slopedPolygonPlaneBasis } from './slopePitchAxis';
 import { elementFabricR, elementFabricU } from './assemblyFabric';
 import { convertUvalueToResistance } from './assemblyCalculator';
 import { amendUndoToast, changeWithUndo, currentUndoToast, showNotice } from './undoToast';
 import type { GeometryStoreApi } from '../stores/geometryStore';
-import { placingRoof } from '../stores/geometryStore/wallStackCascade';
+import { placingRoof, roofPartDrawn } from '../stores/geometryStore/wallStackCascade';
 import { resolveFieldLabelContent } from './schemaDescriptionOverrides';
 import { PRESET_ID_KEY } from './fabricPreset';
 import { floorZoneUnavailable } from './converterFloorZone';
+import { floorZoneWallShape, isStoreyHeightWall, meetsStoreyAbove, storeyFloorZone, wallClearHeight } from './zoneDerivation';
 import { pvShadingOffWithout, wallSplitUpdates } from './elementNameRemap';
 import { isOverrideActive, PART_MEMBER_TYPE_OVERRIDE_DESCRIPTOR, ROOF_WALL_CONSTRUCTION_OVERRIDE_DESCRIPTOR } from './overrideProvenance';
 import { bridgesGoneLines, bridgesGoneWith } from './hostedDescendantCascade';
@@ -301,6 +302,8 @@ export interface HostSplitTag {
   host?: true;
   /** On the host: its thermal bridge lines where no wall stands now (`relayBridgeLines`). */
   held?: HeldLine[];
+  /** On the host: the whole wall's shape, when it was drawn with one (a gable). Each piece has its stretch of it (`pieceOfWall`). */
+  face?: WallFace;
 }
 
 export const HOST_SPLIT_KEY = 'hemie_host_split';
@@ -373,7 +376,7 @@ export function mirroredPartExtra(element: Element, hostLength: number | undefin
     const piece = split.piece === 'start' ? 'end' : split.piece === 'end' ? 'start' : split.piece;
     const [a, b] = split.line;
     const held = split.held?.map((line) => ({ ...line, coordinates: line.coordinates.map((p) => ({ ...p, x: cleanPlanNumber(Math.hypot(b!.x - a!.x, b!.y - a!.y) - p.x) })) }));
-    return { ...element.extra_json, [HOST_SPLIT_KEY]: { ...split, line: [...split.line].reverse(), piece, ...(held ? { held } : {}) } };
+    return { ...element.extra_json, [HOST_SPLIT_KEY]: { ...split, line: [...split.line].reverse(), piece, ...(held ? { held } : {}), ...(split.face ? { face: reverseProfiledLineFace(split.face) } : {}) } };
   }
   const tag = getHemieBundle(element);
   if (!tag || tag.kind === 'roof' || tag.role !== 'front-wall' || !tag.parameters || hostLength === undefined) return element.extra_json;
@@ -443,6 +446,13 @@ export function hostFrame(host: BuildingElementOpaque): HostFrame {
     base: host.base_height ?? 0,
     height: host.height,
   };
+}
+
+/** The point `d` m along the host wall, to the millimetre. */
+function alongHost(host: BuildingElementOpaque, d: number): { x: number; y: number; z: number } {
+  const f = hostFrame(host);
+  const [x, y] = add(f.start, scale(f.t, d));
+  return { x: round3(x), y: round3(y), z: host.coordinates[0].z };
 }
 
 /**
@@ -1935,11 +1945,67 @@ export function bayFloorConstructionOnOpen(state: Pick<HemieBundleStore, 'elemen
 
 export const ON_HOST_TOL = 0.01;
 
+type WallFace = Pick<ProfileLineFace, 'top_profile' | 'bottom_profile'>;
+const mapFace = (face: WallFace, edge: (points: ProfilePoint[], key: keyof WallFace) => ProfilePoint[]): WallFace =>
+  ({ top_profile: edge(face.top_profile, 'top_profile'), bottom_profile: edge(face.bottom_profile, 'bottom_profile') });
+
+/** The fields of a wall from `a` to `b` with the drawn shape `face`; `extra`: its other data. */
+function shapedWall([a, b]: HostSplitTag['line'], face: WallFace, extra: Element['extra_json']) {
+  const mean = profiledFaceMeanHeight(face.top_profile, face.bottom_profile);
+  return { ...lineUpdates(a!, b!, mean), height: roundToTwoDecimals(mean), extra_json: { ...extra, geometry_face: { ...(extra?.geometry_face as object | undefined), kind: 'profiled-line-face', ...face } } };
+}
+
+/** Where `line` starts and ends along the wall `whole`, 0 to 1. */
+const placeOn = (whole: BuildingElementOpaque, line: Element['coordinates']) => line.map((p) => onHost(whole, p).along / hostFrame(whole).length) as [number, number];
+
+/**
+ * A wall split for a part, whole again: its own clear height along the line it was split on, with the floor zone where a
+ * floor is over it (`floorZoneWallShape`, that rule's one owner), so it is the same whichever piece is the host. `floors`:
+ * those with the floor zone the target takes; without them it is the converter's.
+ */
+function wholeWall(host: BuildingElementOpaque, elements: Element[], floors: readonly Floor[] = []): BuildingElementOpaque {
+  const [a, b] = getHostSplit(host)!.line;
+  const whole = { ...host, ...lineUpdates(a, b, host.height) };
+  const { face } = getHostSplit(host)!;
+  if (face) {
+    const [t0, t1] = placeOn(whole, host.coordinates);
+    const own: WallFace = readProfiledLineFace(host.extra_json) ?? { top_profile: level(host.height), bottom_profile: level(0) };
+    // A piece whose shape the user changed puts it in the wall's.
+    return { ...whole, ...shapedWall([a, b], mapFace(face, (edge, key) => (sameEdge(stretchBetween(edge, t0, t1), own[key]) ? edge : profileInOrder([
+      ...edge.filter((q) => q.t < t0), ...own[key].map((q) => ({ t: t0 + (t1 - t0) * q.t, h: q.h })), ...edge.filter((q) => q.t > t1),
+    ], 6))), host.extra_json) } as BuildingElementOpaque;
+  }
+  const zone = storeyFloorZone(Math.floor(a.z), floors);
+  if (zone === undefined || !isStoreyHeightWall(host)) return whole;
+  const clear = wallClearHeight(host, zone, elements);
+  const holds = isFloorZoneFace(host) || clear < host.height || meetsStoreyAbove({ ...whole, height: clear }, elements, [0, zone], zone / 2);
+  const shape = floorZoneWallShape(whole, clear, holds ? zone : 0, elements);
+  return { ...whole, ...shape } as BuildingElementOpaque;
+}
+
+/**
+ * The fields `piece` of the wall `whole` on its own line: its stretch of a drawn shape, and where Vulcan steps the wall's
+ * top for the floor zone, the piece's own step.
+ */
+function pieceOfWall<P extends { coordinates: Element['coordinates']; extra_json?: Element['extra_json'] }>(whole: BuildingElementOpaque, piece: P, elements: Element[]): P {
+  if (!isFloorZoneFace(whole)) {
+    const face = readProfiledLineFace(whole.extra_json);
+    const [t0, t1] = placeOn(whole, piece.coordinates);
+    // A part that takes the whole wall leaves its host no length: it keeps the wall's shape.
+    if (!face || t1 - t0 < 1e-6) return piece;
+    const split = getHostSplit(piece as unknown as Element);
+    const extra = split?.host ? { ...piece.extra_json, [HOST_SPLIT_KEY]: { ...split, face: mapFace(face, (edge) => edge) } } : piece.extra_json;
+    return { ...piece, ...shapedWall(piece.coordinates, mapFace(face, (edge) => stretchBetween(edge, t0, t1)), extra) };
+  }
+  const { low, high } = lineFaceTopRange(whole, 0, 1);
+  return { ...piece, ...floorZoneWallShape({ ...whole, ...piece } as Element, low, high - low, elements) };
+}
+
 /**
  * The anchor's host wall: by the bundle's `host_wall`, else by the anchor's parent (a rename
  * remaps the parent, so a bundle saved before `host_wall` was remapped still finds its wall).
  */
-export function hemieBundleHost(anchor: Element, elements: Iterable<Element>): BuildingElementOpaque | null {
+export function hemieBundleHost(anchor: Element, elements: Iterable<Element>, floors?: readonly Floor[]): BuildingElementOpaque | null {
   const tag = getHemieBundle(anchor);
   const all = [...elements];
   const named = (name: unknown) => all.find((element) => element.name === name && element.zoneId === anchor.zoneId && isHemieBundleHost(element));
@@ -1947,8 +2013,7 @@ export function hemieBundleHost(anchor: Element, elements: Iterable<Element>): B
   // Split for this bundle: read along the whole wall it was drawn on.
   const split = getHostSplit(host);
   if (host && tag && split?.bundle_id === tag.bundle_id) {
-    const [a, b] = split.line;
-    return { ...host, ...lineUpdates(a, b, host.height) };
+    return wholeWall(host, all, floors);
   }
   return host;
 }
@@ -2248,8 +2313,6 @@ interface HostStrip extends WallEdges {
 interface HostSpan {
   lo: number;
   hi: number;
-  /** The wall's height: a change splits it again (the pieces and any strip follow it). */
-  height?: number;
   strips: HostStrip[];
 }
 
@@ -2261,23 +2324,28 @@ const THIN_STRIP_M = 0.01;
 /** The stretch from t0 to t1 of an edge, over t 0..1 of its own. */
 const stretchOf = (edge: ProfilePoint[], ts: number[]): ProfilePoint[] => {
   const [t0, t1] = [ts[0]!, ts[ts.length - 1]!];
-  return profileInOrder(ts.map((t) => ({ t: (t - t0) / (t1 - t0), h: round3(interpolateProfileHeight(edge, t)) })), 5);
+  return profileInOrder(ts.map((t) => ({ t: (t - t0) / (t1 - t0), h: round3(interpolateProfileHeight(edge, t)) })), 6);
+};
+
+/** As `stretchOf`, with the edge's own bends between. */
+const stretchBetween = (points: ProfilePoint[], t0: number, t1: number): ProfilePoint[] => {
+  const edge = normalizeProfilePoints(points) ?? points;
+  return stretchOf(edge, [t0, ...edge.map((q) => q.t).filter((t) => t > t0 + 1e-9 && t < t1 - 1e-9), t1]);
 };
 
 /**
  * The host wall from `lo` to `hi`, where a part adjoins it: `inner`, the wall up to the part's roof, and `strips`, the
  * outside wall above it. The line between them is the bay's height, or where the conservatory's roof (`faces`, above its
  * eaves at `eaves`) meets the wall. The one owner of that line: a conservatory's internal wall, the strips over both kinds.
+ * `ruled`: the wall's top there, where the floor zone rule gives it (`bundleHostSpan`).
  */
-function wallAtPart(host: BuildingElementOpaque, lo: number, hi: number, eaves: number, faces: Array<{ ring: P3[] }> = []): { inner: ProfilePoint[]; strips: HostStrip[] } {
+function wallAtPart(host: BuildingElementOpaque, lo: number, hi: number, eaves: number, faces: Array<{ ring: P3[] }> = [], ruled?: ProfilePoint[]): { inner: ProfilePoint[]; strips: HostStrip[] } {
   const f = hostFrame(host);
   const at = (d: number) => ({ x: f.start[0] + f.t[0] * d, y: f.start[1] + f.t[1] * d });
   const raw = faces.length ? roofProfileAlong(faces, at(lo), at(hi)).map((q) => ({ t: q.t, h: round3(eaves + q.h) })) : level(eaves);
   const line = isLevel(raw) ? level(raw[0]!.h) : raw;
   const shape = readProfiledLineFace(host.extra_json);
-  const drawnTop = shape && normalizeProfilePoints(shape.top_profile);
-  const wallTs = drawnTop ? [lo / f.length, ...drawnTop.map((q) => q.t).filter((t) => t > lo / f.length + 1e-9 && t < hi / f.length - 1e-9), hi / f.length] : [];
-  const top = drawnTop ? stretchOf(drawnTop, wallTs) : level(host.height);
+  const top = ruled ?? (shape ? stretchBetween(shape.top_profile, lo / f.length, hi / f.length) : level(host.height));
   if (isLevel(line) && isLevel(top)) {
     const [under, over] = [line[0]!.h, top[0]!.h];
     return { inner: level(Math.min(under, over)), strips: over - under > 1e-6 ? [{ lo, hi, bottom: line, top }] : [] };
@@ -2297,8 +2365,8 @@ function bendsAndCrossings(top: ProfilePoint[], line: ProfilePoint[]): number[] 
 }
 
 /** The lower (`Math.min`) or the higher (`Math.max`) of two edges, all along. */
-const eitherEdge = (a: ProfilePoint[], b: ProfilePoint[], pick: (x: number, y: number) => number): ProfilePoint[] =>
-  profileInOrder(bendsAndCrossings(a, b).map((t) => ({ t, h: round3(pick(interpolateProfileHeight(a, t), interpolateProfileHeight(b, t))) })), 5);
+export const eitherEdge = (a: ProfilePoint[], b: ProfilePoint[], pick: (x: number, y: number) => number): ProfilePoint[] =>
+  profileInOrder(bendsAndCrossings(a, b).map((t) => ({ t, h: round3(pick(interpolateProfileHeight(a, t), interpolateProfileHeight(b, t))) })), 6);
 
 /** The strips of wall from the edge `line` up to the edge `top`, each a stretch of `lo` to `hi` where `top` is above. */
 function stripsBetween(lo: number, hi: number, line: ProfilePoint[], top: ProfilePoint[]): HostStrip[] {
@@ -2346,10 +2414,13 @@ function stripBeside(strip: HostStrip, drawn: HostStrip): HostStrip[] {
   if (to - from <= ON_HOST_TOL) return [strip];
   const over = (wall: HostStrip, lo: number, hi: number): HostStrip => {
     const [t0, t1] = [lo, hi].map((d) => Math.min(1, Math.max(0, (d - wall.lo) / (wall.hi - wall.lo)))) as [number, number];
-    const edge = (points: ProfilePoint[]) => stretchOf(points, [t0, ...points.map((q) => q.t).filter((t) => t > t0 + 1e-9 && t < t1 - 1e-9), t1]);
+    const edge = (points: ProfilePoint[]) => stretchBetween(points, t0, t1);
     return { lo, hi, bottom: edge(wall.bottom), top: edge(wall.top) };
   };
   const [own, wall] = [over(strip, from, to), over(drawn, from, to)];
+  // One that stands on its top (the storey above's) or ends at its foot takes none of it.
+  const clears = (upper: ProfilePoint[], lower: ProfilePoint[]) => wallFaceBreakpoints(upper, lower).every((t) => interpolateProfileHeight(upper, t) > interpolateProfileHeight(lower, t) - THIN_STRIP_M);
+  if (clears(wall.bottom, own.top) || clears(own.bottom, wall.top)) return [strip];
   return [
     ...(from - strip.lo > ON_HOST_TOL ? [over(strip, strip.lo, from)] : []),
     ...stripsBetween(from, to, own.bottom, eitherEdge(own.top, wall.bottom, Math.min)),
@@ -2369,7 +2440,7 @@ function wallOfEdges({ bottom, top }: WallEdges, foot: number): { height: number
     const height = round3(top[0]!.h - lowest);
     return { height, mean: height, base_height };
   }
-  const above = (edge: ProfilePoint[]) => edge.map((q) => ({ t: q.t, h: round3(q.h - lowest) }));
+  const above = (edge: ProfilePoint[]) => (isLevel(edge) ? level(edge[0]!.h) : edge).map((q) => ({ t: q.t, h: round3(q.h - lowest) }));
   const face = { kind: 'profiled-line-face', top_profile: above(top), bottom_profile: above(bottom) };
   const mean = profiledFaceMeanHeight(face.top_profile, face.bottom_profile);
   return { height: roundToTwoDecimals(mean), mean, base_height, geometry_face: face };
@@ -2388,18 +2459,27 @@ function innerWall(inner: ProfilePoint[], foot: number, line: { width?: unknown;
  * conservatory's roof above its eaves. `elements`: the model, where a wall drawn over the conservatory takes the strip's place.
  */
 function bundleHostSpan(kind: HemieBundleKind, host: BuildingElementOpaque, p: HemieBundleParameters, elements: readonly Element[], faces: Array<{ ring: P3[] }> = []): HostSpan | null {
-  const span = (lo: number, hi: number, eaves: number, roof?: Array<{ ring: P3[] }>): HostSpan => ({ lo, hi, height: host.height, strips: wallAtPart(host, lo, hi, eaves, roof).strips });
+  // Where Vulcan steps the wall's top for the floor zone, each stretch has the step of its own line, as a strip there has.
+  const topOver = (lo: number, hi: number): ProfilePoint[] | undefined => {
+    if (!isFloorZoneFace(host)) return undefined;
+    const extra_json = { [HOST_SPLIT_KEY]: { bundle_id: '', line: host.coordinates, piece: 'strip' } };
+    const { height, extra_json: shaped } = pieceOfWall(host, { coordinates: [alongHost(host, lo), alongHost(host, hi)], height: host.height, extra_json }, elements as Element[]);
+    return readProfiledLineFace(shaped)?.top_profile ?? level(height);
+  };
+  const span = (lo: number, hi: number, eaves: number, roof?: Array<{ ring: P3[] }>): HostSpan => ({
+    lo, hi, strips: wallAtPart(host, lo, hi, eaves, roof, topOver(lo, hi)).strips.map((strip) => ({ ...strip, top: topOver(strip.lo, strip.hi) ?? strip.top })),
+  });
+  // A corner at the wall's end is on it (`PAST_END_M`).
+  const l = hostFrame(host).length;
+  const onEnd = (d: number) => [0, l].find((end) => Math.abs(d - end) < PAST_END_M + FOOTPRINT_TOL) ?? d;
   if (kind === 'bay') {
     const bay = p as BayParameters;
-    return span(bay.centre - bay.openingWidth / 2, bay.centre + bay.openingWidth / 2, bayWallHeight(host, bay));
+    return span(onEnd(bay.centre - bay.openingWidth / 2), onEnd(bay.centre + bay.openingWidth / 2), bayWallHeight(host, bay));
   }
   if (kind !== 'conservatory') return null;
   const c = p as ConservatoryParameters;
   if (c.conservatoryType !== 'non-separated') return null;
   const fp = conservatoryFootprint(c);
-  // A corner at the wall's end is on it (`PAST_END_M`).
-  const l = hostFrame(host).length;
-  const onEnd = (d: number) => [0, l].find((end) => Math.abs(d - end) < PAST_END_M + FOOTPRINT_TOL) ?? d;
   const whole = span(onEnd(fp[0].along), onEnd(fp[fp.length - 1].along), conservatoryWallHeight(host, c), faces);
   const drawn = whole.strips.length ? drawnOnHostLine(host, elements) : [];
   return { ...whole, strips: stripsInOrder(drawn.reduce((strips, wall) => strips.flatMap((strip) => stripBeside(strip, wall)), whole.strips)) };
@@ -2411,11 +2491,11 @@ function drawnOverArea(host: BuildingElementOpaque, p: ConservatoryParameters, e
   return whole - left;
 }
 
-/** Two spans at one place along the wall: they differ in the strips over the part at most. */
-const samePlace = (a: HostSpan, b: HostSpan) => Math.abs(a.lo - b.lo) < 1e-6 && Math.abs(a.hi - b.hi) < 1e-6;
+/** Two spans at one place along the wall, to the millimetre a piece's ends are saved at: they differ in the strips over the part at most. */
+const samePlace = (a: HostSpan, b: HostSpan) => Math.abs(a.lo - b.lo) < 1e-3 && Math.abs(a.hi - b.hi) < 1e-3;
 /** Heights to the millimetre a strip is saved at. */
 const sameEdge = (a: ProfilePoint[], b: ProfilePoint[]) => wallFaceBreakpoints(a, b).every((t) => Math.abs(interpolateProfileHeight(a, t) - interpolateProfileHeight(b, t)) < 2e-3);
-const sameSpan = (a: HostSpan, b: HostSpan) => samePlace(a, b) && Math.abs((a.height ?? -1) - (b.height ?? -1)) < 1e-6
+const sameSpan = (a: HostSpan, b: HostSpan) => samePlace(a, b)
   && a.strips.length === b.strips.length && a.strips.every((s, i) => {
     const q = b.strips[i]!;
     return Math.abs(s.lo - q.lo) < 2e-3 && Math.abs(s.hi - q.hi) < 2e-3 && sameEdge(s.bottom, q.bottom) && sameEdge(s.top, q.top);
@@ -2450,20 +2530,25 @@ function currentSpan(pieces: Element[]): HostSpan | null {
     const edge = (points: ProfilePoint[]) => points.map((q) => ({ t: q.t, h: round3(from + q.h) }));
     return { lo: along(strip.coordinates[0]), hi: along(strip.coordinates[1]), bottom: edge(face?.bottom_profile ?? level(0)), top: edge(face?.top_profile ?? level(strip.height)) };
   });
-  stripsInOrder(strips);
-  // The wall's height as it was split: a level strip's top, else the piece that is not the host.
-  const flat = strips.find((strip) => isLevel(strip.top));
-  const other = [end, start].find((piece) => piece && piece !== host) as BuildingElementOpaque | undefined;
   return {
     lo: start ? along(start.coordinates[1]) : 0,
     hi: end ? along(end.coordinates[0]) : f.length,
-    height: round3(flat ? flat.top[0]!.h : other?.height ?? host.height),
-    strips,
+    strips: stripsInOrder(strips),
   };
 }
 
+/** The pieces are `span` of the wall `whole` as it stands: with no strip to say so, its other piece has the wall's top. */
+function splitAs(pieces: Element[], span: HostSpan, whole: BuildingElementOpaque, elements: Element[]): boolean {
+  const was = currentSpan(pieces);
+  const other = pieces.find((piece) => !getHostSplit(piece)!.host) as BuildingElementOpaque | undefined;
+  if (!was || !sameSpan(was, span)) return false;
+  if (span.strips.length || !other) return true;
+  const now = pieceOfWall(whole, { coordinates: other.coordinates, height: whole.height, extra_json: whole.extra_json }, elements);
+  return Math.abs(other.height - now.height) < 1e-6 && sameProfiledLineFace(other.extra_json, now.extra_json);
+}
+
 /** The store actions a host split uses. */
-type SplitStore = Pick<HemieBundleStore, 'elementsById' | 'currentElements' | 'addElements' | 'updateElementsBulk' | 'removeElement'>;
+type SplitStore = Pick<HemieBundleStore, 'floorsForZones' | 'elementsById' | 'currentElements' | 'addElements' | 'updateElementsBulk' | 'removeElement'>;
 
 const lineUpdates = (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }, height: number) => {
   const width = round3(Math.hypot(b.x - a.x, b.y - a.y));
@@ -2499,7 +2584,7 @@ function linkedToWall(all: Iterable<Element>, wall: Element): HostedOnWall[] {
 }
 
 /** What `wall` holds in plan (`linkedToWall`): not a part drawn on it, nor a row with no drawing, nor a thermal bridge line (`relayLines`). */
-const hostedOnWall = (all: Iterable<Element>, wall: Element): HostedOnWall[] =>
+export const hostedOnWall = (all: Iterable<Element>, wall: Element): HostedOnWall[] =>
   linkedToWall(all, wall).filter(({ element }) => element.coordinates?.length && !getHemieBundle(element) && element.type !== 'ThermalBridgeLinear');
 
 /**
@@ -2634,16 +2719,17 @@ function restoreHost(state: SplitStore, bundleId: string, resplit = false): void
   const untag = () => state.updateElementsBulk(untagged);
   // The host wall itself was deleted (or split again for another part): its pieces stay, as ordinary walls.
   if (!host) return untag();
-  const tag = getHostSplit(host)!;
   const others = pieces.filter((piece) => piece !== host);
   const gone = new Set(others.map((piece) => piece.id));
   // Another part placed on a piece keeps it: the wall stays split, its pieces ordinary walls.
   const all = Object.values(state.elementsById);
   if (piecesHostOthers(all, pieces)) return untag();
-  const extra = { ...host.extra_json };
+  const whole = wholeWall(host as BuildingElementOpaque, all, state.floorsForZones());
+  const extra = { ...whole.extra_json };
   delete extra[HOST_SPLIT_KEY];
+  const { coordinates, width, height, area } = whole;
   const updates: Record<string, Partial<Element>> = {
-    ...recutWall(all, host, { ...lineUpdates(tag.line[0], tag.line[1], (host as BuildingElementOpaque).height), extra_json: extra } as Partial<Element>),
+    ...recutWall(all, host, { coordinates, width, height, area, extra_json: extra } as Partial<Element>),
     ...Object.fromEntries(others.flatMap((piece) => linkedToWall(all, piece).map(({ element, link }) => [element.id, { [link]: host.name }]))),
     ...(resplit ? {} : pvShadingOffWithout(all, gone)),
   };
@@ -2698,10 +2784,7 @@ export function freeName(stem: string, taken: Set<string>): string {
 /** The strips of `host` over a part, as walls with the host's construction and no name yet. */
 function stripDrafts(host: BuildingElementOpaque, bundleId: string, span: HostSpan): Array<Omit<ElementDraft, 'name'>> {
   const f = hostFrame(host);
-  const at = (d: number) => {
-    const p = add(f.start, scale(f.t, d));
-    return { x: round3(p[0]), y: round3(p[1]), z: host.coordinates[0].z };
-  };
+  const at = (d: number) => alongHost(host, d);
   const fields: Record<string, unknown> = { ...host };
   delete fields.id;
   delete fields.name;
@@ -2714,7 +2797,11 @@ function stripDrafts(host: BuildingElementOpaque, bundleId: string, span: HostSp
       ...fields,
       ...lineUpdates(at(strip.lo), at(strip.hi), mean),
       ...shape,
-      extra_json: { ...extra, ...(geometry_face ? { geometry_face } : {}), [HOST_SPLIT_KEY]: { bundle_id: bundleId, line, piece: 'strip' } },
+      extra_json: {
+        ...extra,
+        ...(geometry_face ? { geometry_face: { ...geometry_face, ...(isFloorZoneFace(host) && !isLevel(strip.top) ? { set_by: FLOOR_ZONE_FACE } : {}) } } : {}),
+        [HOST_SPLIT_KEY]: { bundle_id: bundleId, line, piece: 'strip' },
+      },
     } as unknown as Omit<ElementDraft, 'name'>;
   });
 }
@@ -2723,19 +2810,15 @@ function stripDrafts(host: BuildingElementOpaque, bundleId: string, span: HostSp
  * Takes the span out of the host wall: the wall before it stays the host (or the wall after it,
  * when the span starts at the wall's first point), the wall after it is a new wall, and over a part
  * lower than the wall a strip of it stays. An opening in the span under the part's roof stops the split. `before`: the
- * pieces it was split in, drawn again here: each keeps its own choice in a panel's Close shading, and a strip its name and construction.
+ * pieces it was split in, drawn again here: each keeps its id (`ids`) and its own choice in a panel's Close shading, and a strip its name and construction.
  */
-function splitHost(state: SplitStore, host: BuildingElementOpaque, bundleId: string, span: HostSpan, label: string, before: readonly Element[] = []): { problem: string } | { pieces: ElementDraft[] } {
+function splitHost(state: SplitStore, host: BuildingElementOpaque, bundleId: string, span: HostSpan, label: string, before: readonly Element[] = []): { problem: string } | { pieces: ElementDraft[]; ids: Array<string | undefined> } {
   const f = hostFrame(host);
   const all = Object.values(state.elementsById);
   const along = (p: { x: number; y: number }) => (p.x - f.start[0]) * f.t[0] + (p.y - f.start[1]) * f.t[1];
   const problem = splitProblem(all, host, span, label);
   if (problem) return { problem };
-  const z = host.coordinates[0].z;
-  const at = (d: number) => {
-    const p = add(f.start, scale(f.t, d));
-    return { x: round3(p[0]), y: round3(p[1]), z };
-  };
+  const at = (d: number) => alongHost(host, d);
   const line = [{ ...host.coordinates[0] }, { ...host.coordinates[1] }];
   const hasStart = span.lo > 1e-3;
   const hasEnd = f.length - span.hi > 1e-3;
@@ -2747,7 +2830,7 @@ function splitHost(state: SplitStore, host: BuildingElementOpaque, bundleId: str
   const copy = (updates: Record<string, unknown>, name: string) => ({ ...fields, ...updates, name }) as unknown as ElementDraft;
   const endName = hasStart && hasEnd ? freeName(host.name, taken) : host.name;
   const drafts: ElementDraft[] = [];
-  if (hasStart && hasEnd) drafts.push(copy({ ...lineUpdates(at(span.hi), line[1], host.height), extra_json: tag('end', false) }, endName));
+  if (hasStart && hasEnd) drafts.push(copy(pieceOfWall(host, { ...lineUpdates(at(span.hi), line[1], host.height), extra_json: tag('end', false) }, all), endName));
   const kept = before.filter((piece) => getHostSplit(piece)!.piece === 'strip');
   const strips = stripDrafts(host, bundleId, span).map((strip, i) => {
     const was = kept[i];
@@ -2766,13 +2849,14 @@ function splitHost(state: SplitStore, host: BuildingElementOpaque, bundleId: str
   // host keeps the piece before the span (with none, the piece after it).
   state.updateElementsBulk({
     ...wallSplitUpdates(all, host.name, drafts.map((draft) => draft.name!).filter((name) => !before.some((piece) => piece.name === name))),
-    ...recutWall(all, host, (hasStart
+    ...recutWall(all, host, pieceOfWall(host, hasStart
       ? { ...lineUpdates(line[0], at(span.lo), host.height), extra_json: tag('start', true) }
-      : { ...lineUpdates(at(span.hi), line[1], host.height), extra_json: tag('end', true) }) as Partial<Element>,
+      : { ...lineUpdates(at(span.hi), line[1], host.height), extra_json: tag('end', true) }, all) as Partial<Element>,
     (held) => onStrip(held) ?? (hasStart && hasEnd && along(planMiddle(held)) >= span.hi - 1e-6 ? endName : null)),
   });
   // The new pieces are the caller's to add, last: adding records the undo step.
-  return { pieces: drafts };
+  const level = before.find((piece) => !getHostSplit(piece)!.host && !kept.includes(piece));
+  return { pieces: drafts, ids: [...(hasStart && hasEnd ? [level?.id] : []), ...strips.map((_, i) => kept[i]?.id)] };
 }
 
 /** How near a click a junction on the wall must be for Split wall to split there (or `snapM`, when larger). */
@@ -2937,7 +3021,8 @@ export interface HemieBundleStore {
   complianceSettings: { hemieSettings?: Record<string, string> };
   /** True when the target takes an existing building's constructions (`TargetRules.constructionBands`). */
   existingBuilding: () => boolean;
-  addElements: (elements: ElementDraft[]) => string[];
+  /** `ids`: the id each takes, where it is an element drawn again. */
+  addElements: (elements: ElementDraft[], ids?: ReadonlyArray<string | undefined>) => string[];
   updateElementsBulk: (perIdUpdates: Record<string, Partial<Element>>) => void;
   /** False when the store refused the removal. */
   removeElement: (id: string) => boolean | void;
@@ -2945,6 +3030,8 @@ export interface HemieBundleStore {
   writeAs: <T>(intent: 'derived', write: () => T) => T;
   /** Runs a draw: one that throws, or gives a `problem`, writes nothing (`HistorySlice.allOrNothing`). */
   allOrNothing: <T>(write: () => T) => T;
+  /** Notes the selection, for the function it returns to select again (`HistorySlice.noteSelection`). */
+  noteSelection: () => () => void;
 }
 
 /**
@@ -2964,18 +3051,21 @@ export function written(state: HemieBundleStore): HemieBundleStore {
 export function drawHemieBundle(
   state: HemieBundleStore,
   kind: HemieBundleKind,
-  host: BuildingElementOpaque,
+  onWall: BuildingElementOpaque,
   parameters: HemieBundleParameters,
   anchor?: Element,
   epc = true,
   /** The part's roof faces above the eaves, from the roof owner's fit (`drawRoofPart`). */
   roofFaces?: Array<{ ring: P3[] }>,
 ): { anchorId: string; notes?: string[] } | { problem: string } {
+  const all = Object.values(state.elementsById);
+  // The wall it is on already, as the storeys stand now.
+  const on = anchor && hemieBundleHost(anchor, all, state.floorsForZones());
+  const host = on?.id === onWall.id ? on : onWall;
   const problem = kind === 'bay'
     ? bayParametersProblem(host, parameters as BayParameters)
     : conservatoryParametersProblem(host, parameters as ConservatoryParameters);
   if (problem) return { problem };
-  const all = Object.values(state.elementsById);
   const holds = anchor ? null : hostHoldsPart(host, all);
   if (holds) return { problem: holds };
   // Elsewhere a new bay with nothing below (an oriel) takes an exposed floor (`bayOverAir`).
@@ -2991,7 +3081,7 @@ export function drawHemieBundle(
   const was = pieces.length ? currentSpan(pieces) : null;
   // A fitted roof is fitted again below and draws the part once more with its faces: that draw sets the strips.
   const fittedAgain = kind === 'conservatory' && !roofFaces && !!tag && partRoofMembers(all, tag.bundle_id).some((m) => roofParameters(m) && !roofParameters(m)!.drawn);
-  const resplit = !!span && !(was && (fittedAgain ? samePlace(was, span) : sameSpan(was, span)));
+  const resplit = !!span && !(fittedAgain ? was && samePlace(was, span) : splitAs(pieces, span, host, all));
   if (resplit && piecesHostOthers(all, pieces)) {
     return { problem: `Another part is placed on a piece of '${host.name}': delete it before changing where this one meets the wall.` };
   }
@@ -3059,13 +3149,15 @@ export function drawHemieBundle(
     notes.push(...bridgesGoneLines(tag?.bundle_name ?? anchor?.name ?? draft.bundleId, bridges.map((id) => view.elementsById[id]!.name)));
     if (![...bridges, ...plan.remove].every((id) => view.removeElement(id) !== false)) return { problem: floorZoneUnavailable() };
     let newPieces: ElementDraft[] = [];
+    let pieceIds: Array<string | undefined> = [];
+    const select = view.noteSelection();
     // The members as drawn now, on the wall as it was.
     const before = view.elementsById;
     if (resplit) {
       // Split again from the wall as the restore leaves it.
       if (pieces.length) restoreHost(view, draft.bundleId, true);
       const split = splitHost(view, view.elementsById[host.id] as BuildingElementOpaque, draft.bundleId, span!, label, pieces);
-      if ('pieces' in split) newPieces = split.pieces;
+      if ('pieces' in split) ({ pieces: newPieces, ids: pieceIds } = split);
     } else if (pieces.length && !span) restoreHost(view, draft.bundleId); // Open to the home no more: the wall is whole.
     // Added last, in one call: adding records the undo step, so the part and its split are one.
     const memberDrafts = plan.add.map((member) => ({
@@ -3075,7 +3167,8 @@ export function drawHemieBundle(
       zoneId: host.zoneId,
       parent_element: member.parent_element,
     }) as ElementDraft);
-    const added = memberDrafts.length || newPieces.length ? view.addElements([...memberDrafts, ...newPieces]) : [];
+    const added = memberDrafts.length || newPieces.length ? view.addElements([...memberDrafts, ...newPieces], [...memberDrafts.map(() => undefined), ...pieceIds]) : [];
+    select();
     // A refused add (the floor zone it needs cannot be read) draws no part.
     result = (memberDrafts.length || newPieces.length) && !added.length
       ? { problem: floorZoneUnavailable() }
@@ -3636,12 +3729,18 @@ function bundleStale(anchor: Element, all: Element[], previous: Record<string, E
   // The wall as stored, before and now (a split host is read along its whole line, which the
   // stored piece is not): like with like.
   const now = all.find((element) => element.id === host.id) as BuildingElementOpaque;
+  const [a, b] = host.coordinates;
+  if (getHostSplit(now) && now.coordinates.some((p) => toSegment(p, a, b) > ON_HOST_TOL)) return false;
   const before = previous[host.id] as BuildingElementOpaque | undefined;
-  // A split host does not carry its part when it is dragged (`hemieBundleHostProblem` says so); its
+  // The whole wall's top: a storey that comes over the part only moves no host piece.
+  const topOf = (wall: Element | null) => JSON.stringify([(wall as BuildingElementOpaque | null)?.height, wall?.extra_json?.geometry_face]);
+  // A split host does not carry its part when it is dragged (`hemieBundleHostProblem` says so), and a height it takes
+  // off its line does not draw the part, which would put it back on the line; its
   // whole line moves only with a floor move, which takes the part.
   const moved = !before || before.height !== now.height || before.base_height !== now.base_height
     || (!getHostSplit(now) && JSON.stringify(before.coordinates) !== JSON.stringify(now.coordinates))
-    || JSON.stringify(getHostSplit(before)?.line) !== JSON.stringify(getHostSplit(now)?.line);
+    || JSON.stringify(getHostSplit(before)?.line) !== JSON.stringify(getHostSplit(now)?.line)
+    || (!!getHostSplit(now) && !!previous[anchor.id] && topOf(host) !== topOf(hemieBundleHost(previous[anchor.id]!, Object.values(previous))));
   // Its parameters changed outside a draw (a mirror measures it from the wall's other end).
   const remeasured = !!previous[anchor.id] && JSON.stringify(getHemieBundle(previous[anchor.id])?.parameters) !== JSON.stringify(tag.parameters);
   if (now.name !== tag.host_wall || moved || remeasured) return true;
@@ -3698,6 +3797,42 @@ export function redrawBayFloorsOnOpen(getState: () => HemieBundleStore, keep: ()
     return [openNoticeLine({ what: `${tag.bundle_name ?? anchor.name} floor`, before: words(before), after: words(after), why: "the floor did not match the bay's drawing" })];
   });
   return { lines, problems };
+}
+
+/**
+ * Opening a model, after `splitWallTopsOnOpen`, or once the open draws a room in the roof over the wall
+ * (`roofPartsFromParametersOnOpen`): adds the outside wall over a part (`bundles`) that its wall, at its right top, needs
+ * and the file has not (an earlier editor gave it no floor zone, so it ended at the part's roof). `bundles` are the parts
+ * whose wall that open made higher: over any other part, the assessor deleted the wall. The part is not drawn
+ * again: every element in the file stays as it is. `inside`: with a conservatory's internal wall too, where it has none and
+ * the user deleted none (an estimate). `lines`: one for each wall added.
+ */
+export function wallsOverPartsOnOpen(state: HemieBundleStore, bundles: readonly string[], why: string, inside = false): string[] {
+  const view = written(state);
+  return bundles.flatMap((id) => {
+    const all = Object.values(view.elementsById);
+    const members = getHemieBundleMembers(all, id);
+    const anchor = members.find((member) => getHemieBundle(member)!.role === 'front-wall' && getHemieBundle(member)!.parameters);
+    const host = anchor && hemieBundleHost(anchor, all, view.floorsForZones());
+    const was = currentSpan(hostSplitPieces(all, id));
+    if (!anchor || !host || !was) return [];
+    const { kind, bundle_name: bundleName } = getHemieBundle(anchor)!;
+    const p = hemieBundleParameters(anchor, all)!;
+    const faces = kind === 'conservatory' ? storedRoofFaces(partRoofMembers(all, id), host, p as ConservatoryParameters, view.globalOrientationOffset) : [];
+    const span = bundleHostSpan(kind as HemieBundleKind, host, p, all, faces);
+    const strips = was.strips.reduce((left, wall) => left.flatMap((strip) => stripBeside(strip, wall)), span?.strips ?? []);
+    if (!span || stripsArea(strips) < 0.05) return [];
+    const names = all.map((element) => element.name);
+    const taken = new Set(names);
+    const drafts = stripDrafts(host, id, { ...span, strips }).map((strip) => ({ ...strip, name: freeName(`${host.name} over the ${kind}`, taken) }) as ElementDraft);
+    if (inside && kind === 'conservatory' && !members.some((member) => getHemieBundle(member)!.role === 'partition')) {
+      const wall = buildConservatoryBundleDraft({ host, parameters: p as ConservatoryParameters, split: true, existingNames: names, globalOrientationOffset: view.globalOrientationOffset, bundleId: id, bundleName, names: bundleMemberNames(members), roofFaces: faces })
+        .members.find((member) => member.role === 'partition');
+      if (wall) drafts.push({ ...wall.updates, name: wall.name, type: wall.type, zoneId: host.zoneId, parent_element: null } as ElementDraft);
+    }
+    if (!view.addElements(drafts).length) return [];
+    return drafts.map((wall) => openNoticeAdded({ what: wall.name!, value: `${roundToTwoDecimals((wall as { area: number }).area)} m²`, why }));
+  });
 }
 
 /** The most open area a window holds: its width (to 0.01 m) × its free area height within its height, rounded down to 0.001 m². */
@@ -3786,9 +3921,17 @@ export function followHemieBundleHosts<S extends HemieBundleStore & {
   // The bundles told they cannot be drawn: a gesture (a drag) tells each once. A saved undo step
   // ends the gesture, and a bundle drawn again is told afresh.
   const told = new Set<string>();
-  store.subscribe((state, previous) => {
-    if (state.history !== previous.history) told.clear();
-    if (syncing || state.writeIntent() !== 'user' || state.elementsById === previous.elementsById) return;
+  // The model before a roof that is part drawn: its writes count as one change.
+  let beforeRoof: S | undefined;
+  store.subscribe((state, last) => {
+    if (state.history !== last.history) told.clear();
+    if (syncing || state.writeIntent() !== 'user' || state.elementsById === last.elementsById) return;
+    if (roofPartDrawn()) {
+      beforeRoof ??= last;
+      return;
+    }
+    const previous = beforeRoof ?? last;
+    beforeRoof = undefined;
     const all = Object.values(state.elementsById);
     const stale = all.flatMap((element) => (bundleStale(element, all, previous.elementsById) ? [element.id] : []));
     // A conservatory floor whose corners were dragged: the footprint follows it. One that moved with

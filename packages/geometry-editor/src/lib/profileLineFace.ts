@@ -79,7 +79,7 @@ export type ProfileLineFace = {
 };
 
 /** Smallest gap allowed between the top and bottom edge of a wall face. */
-const MIN_WALL_FACE_GAP_M = 0.01;
+export const MIN_WALL_FACE_GAP_M = 0.01;
 
 /**
  * Reads `extra_json.geometry_face` as a profiled line face without sorting or repairing the
@@ -307,7 +307,7 @@ export function wallFootFromExportedBaseHeight(
 const reverseT = (t: number) => Math.round((1 - t) * 1e12) / 1e12;
 
 /** The same face seen from a wall whose coordinates run the other way. */
-export function reverseProfiledLineFace<T extends ProfileLineFace>(face: T): T {
+export function reverseProfiledLineFace<T extends Pick<ProfileLineFace, 'top_profile' | 'bottom_profile'>>(face: T): T {
   const reverse = (points: ProfilePoint[]) => points.map((p) => ({ ...p, t: reverseT(p.t) })).reverse();
   return { ...face, top_profile: reverse(face.top_profile), bottom_profile: reverse(face.bottom_profile) };
 }

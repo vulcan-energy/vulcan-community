@@ -22,6 +22,7 @@ import { openFabricTab } from '../lib/fieldSource';
 import { clickIssueAction, issueAction } from '../lib/elementIssueActions';
 import { hemieConstructionSetting, hemieConstructionTypeLabel } from '../lib/hemieFabric';
 import { fabricRowField } from '../lib/fabricPreset';
+import { EXISTING_PART_GUIDE } from '../lib/helpRegistry';
 import { rowInfo } from '../lib/modelPresets';
 import { targetValidationIssues, type TargetIssue } from '../lib/buildErrorDisplay';
 import { usesEpcGlobalValues } from '../lib/globalSettingsValidation';
@@ -156,6 +157,7 @@ export function HemieBundleEditor({
   // A go-to to the marked member's field (a To check row, a run blocker) lands here (`requestGoTo`).
   useGoToLanding(body, markedId);
   const { constructionBands: epc } = useTargetRules();
+  const partGuide = epc ? EXISTING_PART_GUIDE : undefined;
   // A roof's Fabric row, named as the Fabric tab names it: on an existing building its construction type's row, on
   // a new build the presets' roof row (`PRESET_ROWS`).
   const fabricRoofRow = (type: 'unheated_pitched_roof' | 'heated_pitched_roof' | 'flat_roof') => (epc
@@ -350,7 +352,7 @@ export function HemieBundleEditor({
       {/* Row 1, as the element editor's: the part's kind, its name and where it stands, on the drag handle's line. */}
       <div className="element-editor-header element-editor-header--rows">
         <h2 className="controls-label element-editor-header__title part-editor__kind">
-          {isRoof ? <PanelTitleHelp id="roof-part" title="Roof" /> : isBay ? <PanelTitleHelp id="bay-part" title="Bay" /> : <PanelTitleHelp id="conservatory-part" title="Conservatory" />}
+          {isRoof ? <PanelTitleHelp id="roof-part" title="Roof" /> : isBay ? <PanelTitleHelp id="bay-part" title="Bay" guide={partGuide} /> : <PanelTitleHelp id="conservatory-part" title="Conservatory" guide={partGuide} />}
         </h2>
         <div className="element-editor-header__name">
           <StandardInput

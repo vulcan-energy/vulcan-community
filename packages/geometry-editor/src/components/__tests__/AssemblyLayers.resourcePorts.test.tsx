@@ -72,6 +72,7 @@ function renderModal(extraProps: Record<string, unknown> = {}) {
       elementPitchDeg={90}
       opaqueSubtype="wall"
       onApply={vi.fn()}
+      onAddMaterial={vi.fn()}
       workspaceResourcePort={workspacePort}
       {...extraProps}
     />,

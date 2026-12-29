@@ -11,16 +11,18 @@ import { converterFloorZone } from './converterFloorZone';
 import { canvasFloorToFhsStorey, fhsFloorCodeForCanvasFloor, fhsStoreyToCanvasFloor } from './storeySemantics';
 import { shiftPhysicalPartHeight, type WindowOpeningPart } from './windowOpenings';
 import { ModelRulesPending, windowMidHeight } from './windowOpenArea';
-import { bayOpeningInHost, getHemieBundle, getHostSplit, hemieBundleHost } from './hemieBundles';
+import { standOnWallsBelow, wallsAlong, wallsOnWallsBelow } from './wallBelow';
+import { bayOpeningInHost, eitherEdge, getHemieBundle, getHostSplit, hemieBundleHost, partOfRoof } from './hemieBundles';
 import { extractInteriorFaces } from './spaceInference/polygonizeInteriorFaces';
 import { roomInRoofLevel, roomsInRoof, roomsOverStorey, wallsOfRoofUse, wallsUnderRoofUse } from './roomsInRoof';
+import { getElementGrossArea } from './elementArea';
 import { partEntered } from './groundFloorArea';
 import { isVulcanUiPartyFloorElement } from './assemblyMaterialFabric';
 import { isPlainRecord, MECHANICAL_VENTILATION_POSITION_OBJECT_FIELDS } from './mechanicalVentilationBranches';
 import { convexHull } from './buildingFootprintDimensions';
 import { createParentElementLookup } from './elementNameRemap';
 import { isRoofLikeOpaqueElement, isRoofPlane } from './roofElement';
-import { FLOOR_ZONE_FACE, isFloorZoneFace, lineFaceEnvelope, lineFaceOutline, lineFaceRunsAtHeight, lineFaceTopRange, profiledFaceMeanHeight, readProfiledLineFace, steppedTop } from './profileLineFace';
+import { FLOOR_ZONE_FACE, isFloorZoneFace, lineFaceEdgesAt, lineFaceEnvelope, lineFaceOutline, lineFaceRunsAtHeight, lineFaceTopRange, MIN_WALL_FACE_GAP_M, profiledFaceMeanHeight, readProfiledLineFace, steppedTop, wallFaceOverlap } from './profileLineFace';
 import { floorLevels, heatedSpace, type HeatedSpace } from './heatedSpace';
 import { isPointInPolygon2D } from './pointInPolygon';
 import { roofTopElevationAtPlanM } from './roofTopElevationAtPlanM';
@@ -911,12 +913,12 @@ function treatedFloorsOnLevel(level: number, elements: Element[], cuts?: ZoneCut
  * 0 when none. A single-storey extension's taller (vaulted) or lower walls beside the house are
  * not under the storey above, so they do not set where it sits.
  */
-function heightOfWallsCarryingFloorAbove(level: number, elements: Element[]): number {
+function heightOfWallsCarryingFloorAbove(level: number, elements: Element[], isUnder = wallUnderFloorAbove): number {
   // A wall stepped up under part of a room in the roof carries it at its step's top, whether the
   // room is over most of it or not: its height column is the rule's height as drawn, and its mean
   // height once saved (the face's area over its width).
   return mostCommonHeight(storeyWallsOn(level, elements).flatMap((wall) => (isFloorZoneFace(wall)
-    ? [{ ...wall, height: lineFaceEnvelope(wall).top } as Element] : wallUnderFloorAbove(wall, elements) ? [wall] : [])));
+    ? [{ ...wall, height: lineFaceEnvelope(wall).top } as Element] : isUnder(wall, elements) ? [wall] : [])));
 }
 
 /** A storey base a saved model held from the tallest-wall rule, as opening it corrects it. */
@@ -1108,9 +1110,11 @@ function groundStoreyBase(floors: readonly Floor[], elements: Element[]): number
  */
 function groundStoreyWallBase(elements: Element[]): number | undefined {
   if (!hasGroundFloorThatGivesABase(elements)) return getConsistentAuthoredBaseHeightOnFloor(0, elements);
-  const off = elements.filter((el) => storeyOfPoints(el.coordinates) === 0 && isVerticalLineWall(el)
+  // The wall over a part stands on the part, not on the floor.
+  const walls = elements.filter((el) => !isOverPart(el));
+  const off = walls.filter((el) => storeyOfPoints(el.coordinates) === 0 && isVerticalLineWall(el)
     && authoredWallBase(el) !== undefined && !onItsGroundFloor(el, elements));
-  return getConsistentAuthoredBaseHeightOnFloor(0, off.length > 0 ? off : elements);
+  return getConsistentAuthoredBaseHeightOnFloor(0, off.length > 0 ? off : walls);
 }
 
 /** `elements` with each wall of the ground storey at its storey height (`groundStoreyDrop`), for storey `zIndex`. */
@@ -1312,16 +1316,21 @@ export function getEffectiveStoreyHeight(floor: Floor, elements: Element[]): num
 /**
  * A wall that carries its storey's height: a straight vertical wall that is not a door, a bay or
  * conservatory part, or a wall with a drawn outline. A top Vulcan stepped for the floor zone
- * ({@link floorZoneWallShape}) is the storey's.
+ * ({@link floorZoneWallShape}) is the storey's, and so is the level top of a wall over a part, whatever roof it stands on.
  */
 export function isStoreyHeightWall(element: Element): boolean {
   if (!isVerticalLineWall(element) || getHemieBundle(element)) return false;
-  return (element.extra_json as { geometry_face?: unknown } | undefined)?.geometry_face === undefined || isFloorZoneFace(element);
+  if ((element.extra_json as { geometry_face?: unknown } | undefined)?.geometry_face === undefined || isFloorZoneFace(element)) return true;
+  const { low, high } = lineFaceTopRange(element, 0, 1);
+  return isOverPart(element) && low === high;
 }
+
+/** A wall over a bay or conservatory: it stands on the part, so its height is not its storey's, only its top. */
+const isOverPart = (wall: Element): boolean => getHostSplit(wall)?.piece === 'strip';
 
 /** The height most of `walls` stand at, by length (ties: the taller); 0 with none. */
 function mostCommonHeight(walls: Element[]): number {
-  return mostCommonByLength(walls.flatMap((el) => {
+  return mostCommonByLength(walls.filter((el) => !isOverPart(el)).flatMap((el) => {
     const h = (el as { height?: unknown }).height;
     const [a, b] = el.coordinates;
     return typeof h === 'number' && Number.isFinite(h) && h > 0 ? [{ value: h, length: a && b ? Math.hypot(b.x - a.x, b.y - a.y) : 0 }] : [];
@@ -1353,10 +1362,33 @@ export function mostCommonByLength(items: ReadonlyArray<{ value: number; length:
 const storeyWallsOn = (zIndex: number, elements: Element[]) => elements.filter((el) => isStoreyHeightWall(el) && Math.floor(el.coordinates[0]?.z ?? 0) === zIndex);
 
 /**
- * The outline rings a storey's walls close: their rooms, joined. A wall split for a part (a bay's
- * host wall) counts as its whole line. The one reader of a storey outline from its walls.
+ * The gaps that walls moved off their storey's outline leave in it: the two loose ends of a run of joined walls, as far
+ * apart as two loose ends of another run, the walls moved off (a move, turn or mirror keeps their length). A gap that no
+ * other run fits, as where a wall was deleted, stays open.
  */
-export function wallOutlineRings(walls: Element[], z: number, cuts?: ZoneCuts): Ring[] {
+function gapsOfMovedWalls(walls: Array<{ a: { x: number; y: number }; b: { x: number; y: number } }>): Array<[Pair, Pair]> {
+  const lines = walls.map(({ a, b }) => [[a.x, a.y], [b.x, b.y]] as [Pair, Pair]);
+  const meets = (end: Pair, [a, b]: [Pair, Pair]) => distance(end, segmentPoint(end, a, b)) <= OUTLINE_TOL_M;
+  const runs: Array<Array<[Pair, Pair]>> = [];
+  for (const line of lines) {
+    const joined = runs.filter((run) => run.some((other) => line.some((end) => meets(end, other)) || other.some((end) => meets(end, line))));
+    for (const run of joined) runs.splice(runs.indexOf(run), 1);
+    runs.push([line, ...joined.flat()]);
+  }
+  const pairs = runs.flatMap((run) => {
+    const loose = run.flatMap((line) => line.filter((end) => !run.some((other) => other !== line && meets(end, other))));
+    return loose.flatMap((a, i) => loose.slice(i + 1).map((b) => ({ run, ends: [a, b] as [Pair, Pair] })));
+  });
+  return pairs.filter(({ run, ends }) => pairs.some((other) => other.run !== run && Math.abs(distance(...ends) - distance(...other.ends)) < 0.01))
+    .map(({ ends }) => ends);
+}
+
+/**
+ * The outline rings a storey's walls close: their rooms, joined. A wall split for a part (a bay's
+ * host wall) counts as its whole line. The one reader of a storey outline from its walls. `movedOff`: a wall moved off
+ * the outline leaves it as it was ({@link gapsOfMovedWalls}).
+ */
+export function wallOutlineRings(walls: Element[], z: number, cuts?: ZoneCuts, movedOff = false): Ring[] {
   const split = new Set<string>();
   const segments = walls.flatMap((e) => {
     const tag = getHostSplit(e);
@@ -1365,6 +1397,7 @@ export function wallOutlineRings(walls: Element[], z: number, cuts?: ZoneCuts): 
     const [a, b] = tag ? tag.line : e.coordinates;
     return [{ a: { x: a.x, y: a.y }, b: { x: b.x, y: b.y }, wallZIndex: z }];
   });
+  if (movedOff) segments.push(...gapsOfMovedWalls(segments).map(([a, b]) => ({ a: { x: a[0], y: a[1] }, b: { x: b[0], y: b[1] }, wallZIndex: z })));
   const faces = extractInteriorFaces(segments, 0.5, { keepWallCoordinates: true });
   if (!faces.length) return [];
   const polys = faces.map((f) => [f.exteriorRing.map((p) => [p.x, p.y] as Pair)] as Polygon);
@@ -1443,10 +1476,10 @@ function storeyPlansOf(elements: Element[]): Map<number, StoreyPlan> {
  * roof. Where the storey above has walls, its floors are in the plan too: that matters only where
  * its walls close no outline (a void's wall deleted), which the converter refuses to run
  * (`ring_of_walls`), so the editor keeps the floor zone while the assessor closes it. Cached per
- * list of elements ({@link storeyPlansOf}).
+ * list of elements ({@link storeyPlansOf}). `joined` false: as an editor before writer 44 read it, with the outline above as drawn.
  */
-function storeyAndAbove(level: number, elements: Element[]): StoreyPlan {
-  const byLevel = storeyPlansOf(elements);
+function storeyAndAbove(level: number, elements: Element[], joined = true): StoreyPlan {
+  const byLevel = joined ? storeyPlansOf(elements) : new Map<number, StoreyPlan>();
   const cached = byLevel.get(level);
   if (cached) return cached;
   // A roof part's room off the top floor (an extension lower than the house) is no storey
@@ -1465,8 +1498,8 @@ function storeyAndAbove(level: number, elements: Element[]): StoreyPlan {
     .filter((floor) => getHemieBundle(floor)?.kind !== 'bay' && getHemieBundle(floor)?.kind !== 'conservatory')
     .map((floor) => [planRing(floor)] as Polygon);
   const cuts: ZoneCuts = { failed: false };
-  const above: Polygon[] = [...(upper.length ? wallOutlineRings(upper, level + 1, cuts).map((ring) => [ring] as Polygon) : []), ...floorsAbove];
-  const own = upper.length || partRooms.length ? wallOutlineRings(outlineWallsOn(level, elements).filter((wall) => !roomWallsOn.has(wall)), level, cuts) : [];
+  const own = upper.length || partRooms.length ? wallOutlineRings(outlineWallsOn(level, elements).filter((wall) => !roomWallsOn.has(wall)), level, cuts, true) : [];
+  const above: Polygon[] = [...(upper.length ? wallOutlineRings(upper, level + 1, cuts, true).map((ring) => [joined ? ring.map((v) => ontoOutline(v, own)) : ring] as Polygon) : []), ...floorsAbove];
   let problem: string | undefined;
   if (upper.length && rooms.some((room) => room.topFloor)) {
     clipOr(() => above.push(...storeyUnderRoom(level, own, upper, elements)), () => { problem = ROOM_FLOOR_SPLIT_PROBLEM; });
@@ -1767,6 +1800,19 @@ function snapFloor(floor: Ring, ring: Ring, edge: number): Ring {
   });
 }
 
+/**
+ * Two storeys' walls within this (m) are on one line: the outline tolerance, and a margin for the last digits of a coordinate.
+ * Whether a wall is under the storey above ({@link ontoOutline}) and whether the wall above stands on it (`wallBelow.ts`) both read it.
+ */
+export const ON_LINE_M = OUTLINE_TOL_M + 1e-6;
+
+/** A corner of the storey above that is within the outline tolerance of the storey's outline is on it, as the converter joins the two: on its corner, else on its edge. */
+function ontoOutline(v: Pair, rings: readonly Ring[]): Pair {
+  const ring = rings.find((r) => boundaryDistance(v, r) <= ON_LINE_M);
+  // A corner that is the tolerance inside both walls is √2 of it from their corner.
+  return ring ? nearestWithin(v, ring, ON_LINE_M * Math.SQRT2) ?? nearestWithin(v, ringEdges(ring).map(([a, b]) => segmentPoint(v, a, b)), ON_LINE_M) ?? v : v;
+}
+
 /** `hemie.rs` `EAVES`: how far a roof plane may overhang the walls under it (m). */
 const EAVES_M = 0.6;
 
@@ -1950,7 +1996,9 @@ function storeyUnderRoom(level: number, own: Ring[], room: Element[], elements: 
   const roof = roomRoof(room, elements);
   const footprint = roomFootprint(room, roof.voids);
   if (footprint.length < 3) return own.map((ring) => [ring]);
-  const beside = storeyBesideFloors(level, own, footprint, elements);
+  // A building beside the room's, or a storey moved away from it, is not under it.
+  const under = own.filter((ring) => convexOverlap(ring, footprint) > FLOOR_OVERLAP_M2);
+  const beside = storeyBesideFloors(level, under, footprint, elements);
   // The room is over its own footprint only where a loft is beside it over the storey (`hemie.rs` `room_loft`): a loft
   // has no floor zone under it. Any other room is over the whole storey. A roof part's room off the top floor
   // (`partRoom`) is over its own footprint only: the rest of its storey is other parts'.
@@ -2003,31 +2051,31 @@ function storeyBesideFloors(level: number, own: Ring[], footprint: Ring, element
   });
 }
 
+/** Where a wall runs. One that a conservatory takes the whole of has no length left: it is read on the line it was split on. */
+function lineOf(wall: Element): Element['coordinates'] {
+  const drawn = wall.coordinates ?? [];
+  const line = getHostSplit(wall)?.line;
+  return line && drawn[0]?.x === drawn[1]?.x && drawn[0]?.y === drawn[1]?.y ? line : drawn;
+}
+
 /**
  * The floor zone rule, its one owner (`epc-floor-zone`): a floor zone lies over a wall where a
  * storey or a room in the roof is over it, on the storey's side of the wall, for most of its
- * length. A storey above is over its walls' outline and, where its walls close none (which the
+ * length ({@link storeyOverRuns}). A storey above is over its walls' outline and, where its walls close none (which the
  * converter refuses), its floors. A roof is not a floor. In the FHS guidance, SAP and RdSAP the floor zone sits only
  * between storeys. The converter gives each building part's
  * storeys the same (`hemie.rs`, `floor_over`); `floorOverParity.test.ts` holds both to one table.
  */
 export function wallUnderFloorAbove(wall: Element, elements: Element[]): boolean {
-  const [p, q] = wall.coordinates ?? [];
-  if (!p || !q) return false;
-  const plan = storeyAndAbove(Math.floor(p.z ?? 0), elements);
+  const line = lineOf(wall);
+  const plan = storeyAndAbove(Math.floor(line[0]?.z ?? 0), elements);
   if (plan.above.length === 0) return false;
   const answers = (plan.under ??= new WeakMap());
-  const known = answers.get(wall.coordinates);
+  const known = answers.get(line);
   if (known !== undefined) return known;
-  const length = Math.hypot(q.x - p.x, q.y - p.y);
-  if (length < 1e-6) return false;
-  const n: Pair = [(-(q.y - p.y) / length) * SIDE_OFFSET_M, ((q.x - p.x) / length) * SIDE_OFFSET_M];
-  let under = 0;
-  for (let i = 0; i < WALL_SAMPLES; i += 1) {
-    if (floorAboveAt([p.x, p.y], [q.x, q.y], (i + 0.5) / WALL_SAMPLES, n, plan)) under += 1;
-  }
-  answers.set(wall.coordinates, under * 2 > WALL_SAMPLES);
-  return under * 2 > WALL_SAMPLES;
+  const under = isMostOf(floorZoneOver(wall, elements));
+  answers.set(line, under);
+  return under;
 }
 
 /** {@link wallUnderFloorAbove} at one point of the wall p→q (t from p): over it on the storey's side. */
@@ -2053,12 +2101,11 @@ function crossingT(a: Pair, b: Pair, c: Pair, d: Pair): number | null {
 /**
  * Where the storey or room in the roof over storey `level` is over the wall p→q ({@link wallUnderFloorAbove}'s test at
  * each point, with `level`'s plan, so it reads a wall drawn on a lower storey too), as runs of t (0..1 from its first
- * point): a run or gap under the outline tolerance is none. Empty when it is over none of the wall.
+ * point): a run or gap under the outline tolerance (half the wall, on a shorter one) is none. Empty when it is over none of the wall.
  */
-export function storeyOverRuns(wall: Element, elements: Element[], level = Math.floor(wall.coordinates?.[0]?.z ?? 0)): Array<[number, number]> {
-  const [p, q] = wall.coordinates ?? [];
+export function storeyOverRuns(wall: Element, elements: Element[], level = Math.floor(wall.coordinates?.[0]?.z ?? 0), plan = storeyAndAbove(level, elements)): Array<[number, number]> {
+  const [p, q] = lineOf(wall);
   if (!p || !q) return [];
-  const plan = storeyAndAbove(level, elements);
   const length = Math.hypot(q.x - p.x, q.y - p.y);
   if (plan.above.length === 0 || length < 1e-6) return [];
   const n: Pair = [(-(q.y - p.y) / length) * SIDE_OFFSET_M, ((q.x - p.x) / length) * SIDE_OFFSET_M];
@@ -2083,7 +2130,8 @@ export function storeyOverRuns(wall: Element, elements: Element[], level = Math.
     if (last && a - last[1] < 1e-9) last[1] = b;
     else runs.push([a, b]);
   }
-  const tol = OUTLINE_TOL_M / length;
+  // On a wall shorter than twice the outline tolerance, half its length.
+  const tol = Math.min(OUTLINE_TOL_M / length, 0.5);
   const kept: Array<[number, number]> = [];
   for (const run of runs.filter(([a, b]) => b - a >= tol)) {
     const last = kept[kept.length - 1];
@@ -2095,20 +2143,22 @@ export function storeyOverRuns(wall: Element, elements: Element[], level = Math.
   if (1 - kept[kept.length - 1]![1] < tol) kept[kept.length - 1]![1] = 1;
   // Near a sharp corner of the plan above, where its outline meets the wall at a small angle, the points beside the
   // wall leave the plan before the wall does: a gap whose middle on the wall is on the plan above, or within the
-  // outline tolerance of it, is that, and the plan above is over it.
-  const onAbove = (t: number) => {
+  // outline tolerance of it, is that, and the plan above is over it. At an end of the wall, the end too is as near as a
+  // corner that is the tolerance inside both walls: a storey that stops further short is not over it.
+  const onAbove = (t: number, within = OUTLINE_TOL_M) => {
     const m: Pair = [p.x + t * (q.x - p.x), p.y + t * (q.y - p.y)];
-    return plan.above.some((polygon) => pointInPolygon(m, polygon) || polygon.some((ring) => boundaryDistance(m, ring) <= OUTLINE_TOL_M));
+    return plan.above.some((polygon) => pointInPolygon(m, polygon) || polygon.some((ring) => boundaryDistance(m, ring) <= within + 1e-9));
   };
+  const endOnAbove = (t: number) => onAbove(t, OUTLINE_TOL_M * Math.SQRT2);
   const filled: Array<[number, number]> = [];
   for (const run of kept) {
     const last = filled[filled.length - 1];
     if (last && onAbove((last[1] + run[0]) / 2)) last[1] = run[1];
     else filled.push([...run]);
   }
-  if (filled[0]![0] > 0 && onAbove(filled[0]![0] / 2)) filled[0]![0] = 0;
+  if (filled[0]![0] > 0 && endOnAbove(0) && onAbove(filled[0]![0] / 2)) filled[0]![0] = 0;
   const end = filled[filled.length - 1]!;
-  if (end[1] < 1 && onAbove((end[1] + 1) / 2)) end[1] = 1;
+  if (end[1] < 1 && endOnAbove(1) && onAbove((end[1] + 1) / 2)) end[1] = 1;
   return filled;
 }
 
@@ -2116,12 +2166,15 @@ export function storeyOverRuns(wall: Element, elements: Element[], level = Math.
  * Where a storey or a room in the roof is over a storey wall ({@link storeyOverRuns}), when it is over part of the
  * wall only: null when it is over all of it or none.
  */
-export function floorZoneStepRuns(wall: Element, elements: Element[]): Array<[number, number]> | null {
-  const level = Math.floor(wall.coordinates?.[0]?.z ?? 0);
-  const kept = storeyOverRuns(wall, elements, level);
+export function floorZoneStepRuns(wall: Element, elements: Element[], plan?: StoreyPlan): Array<[number, number]> | null {
+  const kept = storeyOverRuns(wall, elements, undefined, plan);
   if (kept.length === 0) return null;
   return kept.length === 1 && kept[0]![0] === 0 && kept[0]![1] === 1 ? null : kept;
 }
+
+/** The share of a wall's length that a storey or a room in the roof is over. */
+const floorZoneOver = (wall: Element, elements: Element[], plan?: StoreyPlan) => storeyOverRuns(wall, elements, undefined, plan).reduce((sum, [a, b]) => sum + b - a, 0);
+const isMostOf = (over: number) => over > 0.5 + 1e-9;
 
 /** A wall's face as the floor-zone rule compares it. */
 const faceOf = (extra: unknown) => JSON.stringify((extra as { geometry_face?: unknown } | undefined)?.geometry_face ?? null);
@@ -2140,23 +2193,26 @@ export type FloorZoneWallPatch = { height: number; area: number; extra_json?: El
  * floor zone: the ceiling height, plus the floor zone where a storey or a room in the roof is over
  * most of it ({@link wallUnderFloorAbove}); and where a storey or a room in the roof is over part of it
  * only ({@link floorZoneStepRuns}), a top Vulcan steps between the two ({@link FLOOR_ZONE_FACE}), so the
- * floor zone sits only under what is above. A stepped wall's height is the mean of its top.
+ * floor zone sits only under what is above. A stepped wall's height is the mean of its top. A wall over a part keeps
+ * its foot, on the part's roof; `ceiling` is above that foot's lowest point.
  */
-export function floorZoneWallShape(wall: Element, ceiling: number, zone: number, elements: Element[]): FloorZoneWallPatch {
-  const height = roundToTwoDecimals(ceiling + (wallUnderFloorAbove(wall, elements) ? zone : 0));
-  const runs = zone > 0 ? floorZoneStepRuns(wall, elements) : null;
-  const width = (wall as { width?: unknown }).width;
-  const widthM = typeof width === 'number' && Number.isFinite(width) ? width : 0;
+export function floorZoneWallShape(wall: Element, ceiling: number, zone: number, elements: Element[], plan?: StoreyPlan): FloorZoneWallPatch {
+  // A part's roof is to the millimetre, and a wall on it reaches the storey's top.
+  const rounded = (h: number) => (isOverPart(wall) ? Math.round(h * 1000) / 1000 : roundToTwoDecimals(h));
+  const height = rounded(ceiling + ((plan ? isMostOf(floorZoneOver(wall, elements, plan)) : wallUnderFloorAbove(wall, elements)) ? zone : 0));
+  const runs = zone > 0 ? floorZoneStepRuns(wall, elements, plan) : null;
+  const foot = (isOverPart(wall) && readProfiledLineFace(wall.extra_json)?.bottom_profile) || [{ t: 0, h: 0 }, { t: 1, h: 0 }];
+  const sloped = foot.some((q) => q.h !== 0);
   const rest = { ...(wall.extra_json ?? {}) } as Record<string, unknown>;
   delete rest.geometry_face;
-  if (!runs) {
-    return { height, area: roundToTwoDecimals(widthM * height), ...(isFloorZoneFace(wall) ? { extra_json: rest as Element['extra_json'] } : {}) };
-  }
-  const top = steppedTop(runs, roundToTwoDecimals(ceiling), roundToTwoDecimals(ceiling + zone));
-  const face = { kind: 'profiled-line-face', top_profile: top, bottom_profile: [{ t: 0, h: 0 }, { t: 1, h: 0 }], set_by: FLOOR_ZONE_FACE };
+  const sized = (shape: Omit<FloorZoneWallPatch, 'area'>) => ({ ...shape, area: getElementGrossArea({ ...wall, ...shape } as Element) });
+  if (!runs && !sloped) return sized({ height, ...(isFloorZoneFace(wall) ? { extra_json: rest as Element['extra_json'] } : {}) });
+  const level = runs ? steppedTop(runs, rounded(ceiling), rounded(ceiling + zone)) : [{ t: 0, h: height }, { t: 1, h: height }];
+  // Where the part's roof is higher than the ceiling there is no wall: the top follows the foot, as close as a wall's face takes.
+  const top = wallFaceOverlap(level, foot) ? eitherEdge(level, foot.map((q) => ({ ...q, h: q.h + MIN_WALL_FACE_GAP_M + 0.001 })), Math.max) : level;
+  const face = { kind: 'profiled-line-face', top_profile: top, bottom_profile: foot, ...(runs ? { set_by: FLOOR_ZONE_FACE } : {}) };
   // The mean, as Save writes it (`profiledFaceMeanHeight`): the step is in the face.
-  const mean = profiledFaceMeanHeight(top);
-  return { height: roundToTwoDecimals(mean), area: roundToTwoDecimals(widthM * mean), extra_json: { geometry_face: face, ...rest } as Element['extra_json'] };
+  return sized({ height: roundToTwoDecimals(profiledFaceMeanHeight(top, foot)), extra_json: { geometry_face: face, ...rest } as Element['extra_json'] });
 }
 
 function pointInPolygon(p: Pair, [outer, ...holes]: Polygon): boolean {
@@ -2173,10 +2229,10 @@ function pointInRing([x, y]: Pair, ring: Ring): boolean {
   return inside;
 }
 
-/** A storey has a floor zone over some of its walls (`wallUnderFloorAbove`). */
+/** A storey has a floor zone over some of its walls, or a part of one ({@link floorZoneWallShape}). */
 export function storeyUnderFloorAbove(zIndex: number, elements: Element[]): boolean {
   if (storeyAndAbove(zIndex, elements).above.length === 0) return false;
-  return storeyWallsOn(zIndex, elements).some((wall) => wallUnderFloorAbove(wall, elements));
+  return storeyWallsOn(zIndex, elements).some((wall) => storeyOverRuns(wall, elements).length > 0);
 }
 
 /**
@@ -2211,7 +2267,7 @@ export function storeyFloorZone(zIndex: number, floors: readonly Floor[]): numbe
  * one; undefined when it needs the floor zone and the host has no rules yet.
  * `floors` are {@link floorsWithEffectiveZones}.
  */
-export function storeyCeilingHeight(zIndex: number, floors: Floor[], all: Element[]): number | undefined {
+export function storeyCeilingHeight(zIndex: number, floors: Floor[], all: Element[], isUnder = wallUnderFloorAbove): number | undefined {
   const own = (z: number): number | undefined => {
     const elements = atStoreyHeight(z, floors, all);
     const floor = floors.find((candidate) => candidate.zIndex === z);
@@ -2220,10 +2276,10 @@ export function storeyCeilingHeight(zIndex: number, floors: Floor[], all: Elemen
       return zone === undefined ? undefined : roundToTwoDecimals(h - zone);
     };
     if (floor?.heightUserOverride === true && Number.isFinite(floor.height) && floor.height > 0) return floor.height;
-    const carrying = heightOfWallsCarryingFloorAbove(z, elements);
+    const carrying = heightOfWallsCarryingFloorAbove(z, elements, isUnder);
     if (carrying > 0) return less(carrying);
     const walls = storeyWallsOn(z, elements);
-    const open = walls.filter((wall) => !wallUnderFloorAbove(wall, elements));
+    const open = walls.filter((wall) => !isUnder(wall, elements));
     const underRoof = mostCommonHeight(open);
     if (underRoof > 0) return underRoof;
     const underFloor = mostCommonHeight(walls);
@@ -2312,6 +2368,8 @@ export function storeyWallHeightPatches(
   const out: Array<{ elementId: string; patch: FloorZoneWallPatch }> = [];
   const dropOf = groundStoreyDrop(floors, elements);
   for (const el of storeyWallsOn(zIndex, elements)) {
+    // It follows the wall it is part of (`followHemieBundleHosts`).
+    if (isOverPart(el)) continue;
     const under = wallUnderFloorAbove(el, elements);
     // A wall off its storey's base follows the ceiling at its top (`groundStoreyDrop`).
     const by = dropOf(el);
@@ -2326,13 +2384,31 @@ export function storeyWallHeightPatches(
   return out;
 }
 
+/** Whether a wall on the storey above, or of a room in the roof there, stands `by` (one of them) over this wall's top, within `tol`. A storey with no known base says nothing against it, and nor does a wall that stands on a roof slope, as a dormer's does. */
+export function meetsStoreyAbove(wall: Element, elements: Element[], by: number[], tol = WALLS_AGREE_M): boolean {
+  const z = Math.floor(wall.coordinates[0]?.z ?? 0);
+  const foot = authoredWallBase(wall) ?? storeyWallsOn(z, elements).map(authoredWallBase).find((base) => base !== undefined);
+  const onSlope = standsOnSlope(elements);
+  const above = elements.filter((el) => isVerticalLineWall(el) && Math.floor(el.coordinates[0]?.z ?? 0) === z + 1 && !onSlope(el)).map(authoredWallBase).filter((base) => base !== undefined);
+  if (foot === undefined || above.length === 0) return true;
+  const top = foot + lineFaceTopRange(wall, 0, 1).high;
+  return above.some((base) => by.some((d) => Math.abs(base - top - d) <= tol));
+}
+
+/** A storey wall's height above its foot, less the floor zone that it holds (a split level under a floor holds none). */
+export function wallClearHeight(wall: Element, zone: number, elements: Element[]): number {
+  const { low } = lineFaceTopRange(wall, 0, 1);
+  const holds = !isFloorZoneFace(wall) && wallUnderFloorAbove(wall, elements) && meetsStoreyAbove(wall, elements, [0], zone / 2);
+  return Math.round((low - (holds ? zone : 0)) * 1000) / 1000;
+}
+
 /**
- * A storey or a room in the roof drawn over a storey's walls, or taken away, keeps their ceiling
- * height (their building part's, {@link partCeilings}): each wall that comes under it
- * ({@link wallUnderFloorAbove}) at that ceiling height takes the floor zone on top, and each that
- * leaves it at that ceiling height plus the floor zone loses it. Only levels under a floor, wall or
- * roof part that changed are read.
- * `needsZone` when a wall changes side while the host cannot read the floor zone yet: the change
+ * The one owner of a wall's height through a change to what is over it: no change to the plan (a wall, floor or room in
+ * the roof drawn, deleted, moved, turned or mirrored) changes a wall's clear height. Its height is the clear height, plus
+ * the floor zone where a floor is over it ({@link floorZoneWallShape}), so a wall that comes under a floor takes the
+ * floor zone and one that leaves it loses it. A wall whose top is over half a floor zone off that floor (a split level)
+ * holds no floor zone, and keeps its height, and so does a wall that the change itself gave a height.
+ * `needsZone` when a wall takes or loses the floor zone while the host cannot read it yet: the change
  * is refused (`applyWallStackCascade`). `floors` are {@link floorsWithEffectiveZones}.
  */
 export function floorZoneFollowPatches(
@@ -2354,79 +2430,42 @@ export function floorZoneFollowPatches(
       && was.type === now.type && (was as { pitch?: unknown }).pitch === (now as { pitch?: unknown }).pitch
       && JSON.stringify(getHemieBundle(was)) === JSON.stringify(getHemieBundle(now))) continue;
     const z = Math.floor(el.coordinates?.[0]?.z ?? 0);
-    levels.add(z - 1);
-    // A wall whose top Vulcan steps for the floor zone: moved, its step moves too.
-    if (now && isFloorZoneFace(now)) levels.add(z);
+    levels.add(z - 1).add(z);
   }
   const patches: Array<{ elementId: string; patch: FloorZoneWallPatch }> = [];
   let needsZone = false;
   for (const level of levels) {
-    // The walls the change left as they were, and those whose top Vulcan steps (it owns that shape).
-    const walls = storeyWallsOn(level, after).filter((wall) => beforeById.get(wall.id) === wall || isFloorZoneFace(wall));
-    const ruleOf = (wall: Element, elements: Element[]) => JSON.stringify([wallUnderFloorAbove(wall, elements), floorZoneStepRuns(wall, elements)]);
-    const moved = walls.filter((wall) => isFloorZoneFace(wall) || ruleOf(wall, before) !== ruleOf(wall, after));
-    if (moved.length === 0) continue;
-    const storeyCeiling = storeyCeilingHeight(level, floors, before);
     const zone = storeyFloorZone(level, floors);
-    if (storeyCeiling === undefined || zone === undefined) {
-      needsZone = true;
-      continue;
-    }
-    if (!storeyCeiling) continue;
-    const ceilingOf = partCeilings(level, before, zone, storeyCeiling);
-    for (const wall of moved) {
-      const was = beforeById.get(wall.id) ?? wall;
-      const h = (was as { height?: unknown }).height;
-      const ceiling = ceilingOf(was);
-      // A wall at another height than the rule gave it (a split level, a gable) keeps it.
-      const from = ceiling + (wallUnderFloorAbove(was, before) ? zone : 0);
-      if (!isFloorZoneFace(wall) && (typeof h !== 'number' || Math.abs(h - from) > ZONE_OVERRIDE_EPSILON)) continue;
-      const patch = floorZoneWallShape(wall, ceiling, zone, after);
+    const wallsNow = storeyWallsOn(level, after);
+    // How far over a wall that comes under it the storey above stands: 0 where it stands on most of their length (they take
+    // the floor zone now), the floor zone where one of them holds it, or most of them lost it with the storey left there.
+    const under = (d: number) => wallsNow.filter((wall) => floorZoneOver(wall, after) > 0 && meetsStoreyAbove(wall, after, [d]));
+    const lengthUnder = (d: number) => under(d).reduce((sum, wall) => sum + wallLength(wall) * floorZoneOver(wall, after), 0);
+    const held = under(0).some((wall) => beforeById.has(wall.id) && floorZoneOver(beforeById.get(wall.id)!, before) > 0);
+    const by = held || lengthUnder(zone ?? 0) > lengthUnder(0) ? zone ?? 0 : 0;
+    for (const wall of wallsNow) {
+      // Vulcan owns the shape of a wall whose top it steps, also of a piece the change split off it.
+      const was = beforeById.get(wall.id) ?? (isFloorZoneFace(wall) ? wall : undefined);
+      const height = (was as { height?: unknown } | undefined)?.height;
+      const stepped = isFloorZoneFace(wall);
+      if (!was || !isStoreyHeightWall(was) || typeof height !== 'number') continue;
+      if (!stepped && ((wall as { height?: unknown }).height !== height || isFloorZoneFace(was))) continue;
+      const wasUnder = wallUnderFloorAbove(was, before);
+      const [wasOver, over] = [floorZoneOver(was, before), floorZoneOver(wall, after)];
+      const isUnder = wallUnderFloorAbove(wall, after);
+      if (!stepped && wasUnder === isUnder && Math.abs(wasOver - over) < 1e-3) continue;
+      if (zone === undefined) {
+        needsZone = true;
+        continue;
+      }
+      if (!stepped && wasUnder && !meetsStoreyAbove(was, before, [0], zone / 2)) continue;
+      const clear = stepped ? wallClearHeight(wall, zone, after) : wallClearHeight(was, zone, before);
+      if (!(clear > 0) || (!stepped && !wasUnder && !meetsStoreyAbove(wall, after, [by], zone / 2))) continue;
+      const patch = floorZoneWallShape(wall, clear, zone, after);
       if (shapeChanges(wall, patch)) patches.push({ elementId: wall.id, patch });
     }
   }
   return { patches, needsZone };
-}
-
-/**
- * The ceiling height a wall of storey `level` stands at under the floor-zone rule
- * ({@link floorZoneFollowPatches}): the one most of the length of its building part's walls on the
- * storey stands at, with the floors of the storey's column splitting it into parts
- * ({@link floorsUnderOutline}). `hemie.rs` takes the floor zone off every wall of a part under the
- * room that meets its floor (a part beside the room and a stepped wall excepted), whatever the other
- * parts' heights, so an extension's top storey at its own ceiling height must leave the house walls
- * beside it theirs, raised. On an outline no floors split, or a split Vulcan cannot make (the
- * room's Length names it, `roomFloorSplitProblem`), the storey's: a wall of another height there is
- * a split level, or a building of its own (a garage) that keeps its height.
- */
-function partCeilings(level: number, elements: Element[], zone: number, storeyCeiling: number): (wall: Element) => number {
-  const plans = wallOutlineRings(outlineWallsOn(level, elements), level).flatMap((ring): MultiPolygon[] => {
-    const under = floorsUnderOutline(level, ring, elements);
-    return 'failed' in under ? [] : under.map((floor) => floor.plan);
-  });
-  if (plans.length < 2) return () => storeyCeiling;
-  // The part beside the middle of the wall, as the rule reads its sides (a wall between two parts: the first).
-  const partOf = (wall: Element): number => {
-    const [p, q] = wall.coordinates ?? [];
-    const length = p && q ? Math.hypot(q.x - p.x, q.y - p.y) : 0;
-    if (!p || !q || length < 1e-6) return -1;
-    const m: Pair = [(p.x + q.x) / 2, (p.y + q.y) / 2];
-    const n: Pair = [(-(q.y - p.y) / length) * SIDE_OFFSET_M, ((q.x - p.x) / length) * SIDE_OFFSET_M];
-    const sides: Pair[] = [[m[0] + n[0], m[1] + n[1]], [m[0] - n[0], m[1] - n[1]]];
-    return plans.findIndex((plan) => sides.some((side) => plan.some((polygon) => pointInPolygon(side, polygon))));
-  };
-  const walls = storeyWallsOn(level, elements);
-  const ceilings = plans.map((_, k) => mostCommonByLength(walls.filter((wall) => partOf(wall) === k).flatMap((wall) => {
-    const [a, b] = wall.coordinates;
-    const length = a && b ? Math.hypot(b.x - a.x, b.y - a.y) : 0;
-    if (isFloorZoneFace(wall)) return [{ value: lineFaceTopRange(wall, 0, 1).low, length }];
-    const h = (wall as { height?: unknown }).height;
-    return typeof h === 'number' && h > 0 ? [{ value: h - (wallUnderFloorAbove(wall, elements) ? zone : 0), length }] : [];
-  })));
-  return (wall) => {
-    const k = partOf(wall);
-    return (k >= 0 && ceilings[k]) || storeyCeiling;
-  };
 }
 
 /** A roof edge with no wall within 0.1 m reads a wall that runs along it this near (an inset flat roof) (m). */
@@ -2457,11 +2496,14 @@ function wallsUnder(element: Element, elements: Element[], candidates?: Element[
   const covered = new Set<number>();
   for (const wall of walls) {
     const near = samplesOf(wall.coordinates).filter((m) => pointInRing(m, ring) || boundaryDistance(m, ring) <= OUTLINE_TOL_M);
-    if (!near.length) continue;
+    // A wall that only meets the line of a wall over it, end on, does not carry it.
+    const along = ring.length > 2 || planOverlapLength(...(wall.coordinates.map((q) => [q.x, q.y]) as [Pair, Pair]), ring[0]!, ring[1]!) > OUTLINE_TOL_M;
+    if (!near.length || !along) continue;
     under.push({ wall, length: lengthOf(wall.coordinates, near.length) });
     edges.forEach(([a, b], i) => { if (near.some((m) => distance(m, segmentPoint(m, a, b)) <= OUTLINE_TOL_M)) covered.add(i); });
   }
-  edges.forEach(([a, b], i) => {
+  // A wall off the walls below stands on none of them.
+  if (ring.length > 2) edges.forEach(([a, b], i) => {
     if (covered.has(i)) return;
     for (const wall of walls) {
       if (under.some((u) => u.wall === wall)) continue;
@@ -2490,13 +2532,16 @@ function wallLengthsUnder(element: Element, elements: Element[], moved: (wall: E
 /**
  * A roof or wall on the storey over walls a floor-zone follow raised or lowered
  * ({@link floorZoneFollowPatches}) stands on them: more of the length of the walls under it
- * ({@link wallsUnder}) moved than not. One with no walls under it moves with its storey. A lower
+ * ({@link wallsUnder}) moved than not. One with none moves with its storey, and so does one that is off
+ * its own walls and that its storey puts on them (`to`, the bases that the storeys give). A lower
  * extension's flat roof on its own walls, beside the house walls a room in the roof raised, does
  * not; nor a lean-to on as much of its own walls as of the house wall.
  */
-export function standsOnMovedWalls(element: Element, moved: ReadonlySet<string>, elements: Element[]): boolean {
+export function standsOnMovedWalls(element: Element, moved: ReadonlySet<string>, elements: Element[], to: ReadonlyMap<string, number | undefined> = new Map()): boolean {
   const under = wallLengthsUnder(element, elements, (wall) => moved.has(wall.id));
-  return under.moved + under.kept === 0 || under.moved > under.kept;
+  const onKept = (base: number | undefined) => base !== undefined && under.walls.some(({ wall }) => !moved.has(wall.id)
+    && Math.abs((to.get(wall.id) ?? authoredWallBase(wall) ?? NaN) + lineFaceEnvelope(wall).top - base) <= WALLS_AGREE_M);
+  return under.moved + under.kept === 0 || under.moved > under.kept || (onKept(to.get(element.id)) && !onKept(authoredWallBase(element)));
 }
 
 /**
@@ -2545,15 +2590,17 @@ const standsOnWalls = (el: Element) => !physicalZUsesFloorId(el) && (isRoofLikeO
  * roof, now or `before` the change, always moves: the whole roof keeps one eaves, the storey's
  * ceiling height plus the floor zone under its room, over the loft beside it too.
  */
-export function leftByFloorZoneFollow(moved: ReadonlySet<string>, elements: Element[], before: Element[] = []): Set<string> {
+export function leftByFloorZoneFollow(moved: ReadonlySet<string>, elements: Element[], before: Element[] = [], to: ReadonlyMap<string, number | undefined> = new Map()): Set<string> {
   const levels = new Set(elements.filter((el) => moved.has(el.id)).map((el) => Math.floor(el.coordinates?.[0]?.z ?? 0) + 1));
   const host = followHost(elements);
   const stays = new Map<string, boolean>();
+  // A conservatory's roof stands on its own walls, which no floor is over.
+  const conservatories = new Set(elements.flatMap((el) => { const tag = getHemieBundle(el); return tag?.kind === 'conservatory' ? [tag.bundle_id] : []; }) as Array<string | undefined>);
   for (const el of [...before, ...elements]) if (holdsRoomInRoof(el)) stays.set(host(el), false);
   for (const el of elements) {
     if (!standsOnWalls(el) || !levels.has(Math.floor(el.coordinates?.[0]?.z ?? 0))) continue;
     const key = host(el);
-    if (!stays.has(key)) stays.set(key, !standsOnMovedWalls(el, moved, elements));
+    if (!stays.has(key)) stays.set(key, conservatories.has(partOfRoof(el)) || !standsOnMovedWalls(el, moved, elements, to));
   }
   return new Set(elements.filter((el) => stays.get(host(el)) === true).map((el) => el.id));
 }
@@ -2889,54 +2936,90 @@ export function typedCeilingHeightsOnOpen(
 /** A wall {@link voidFloorZoneOnOpen} raised, or a storey it moved up with them. */
 export interface VoidFloorZoneChange { what: string; from: number; to: number }
 
+/** Where the top of `now` is over the top of `was`, at 200 points along the wall: a step saved to fewer digits (a point or two) is at the same place. */
+function topRises(was: Element, now: Element): number[] {
+  const rises = Array.from({ length: 200 }, (_, i) => lineFaceEdgesAt(now, (i + 0.5) / 200).top - lineFaceEdgesAt(was, (i + 0.5) / 200).top).filter((rise) => Math.abs(rise) > ZONE_OVERRIDE_EPSILON);
+  return rises.length > 2 ? rises : [];
+}
+
 /**
- * Writer 15 and before read the storey above from its walls' closed outlines only: where its walls
- * closed none (a wall round a void deleted), the walls under its floor lost the floor zone, and the
- * storeys above came down with them. Each storey wall the storey above is over by its floors only
- * (`storeyAndAbove`), at the ceiling height the old rule gave (the typed one, else the one it read
- * from the walls), takes the floor zone again, and the storeys above go up with it, as a fixed
- * editor gives them. A wall at another height keeps it. `zoneFloors` are
- * {@link floorsWithEffectiveZones}; the caller runs it once the floor zone can be read.
+ * Earlier editors did not read the storey above over a wall that it stands 50 to 100 mm inside of (writer 43 and before),
+ * nor over one it is over by its floors only, where its walls close no outline (a wall round a void deleted; writer 15 and
+ * before). Such a wall lost the floor zone, and the storeys above came down with it. Each storey wall with exactly the top
+ * that rule gave it, from the ceiling height it read (the typed one, else from the walls), takes the top a fixed editor
+ * gives it ({@link floorZoneWallShape}), and the storeys above go up with it. A wall with another top keeps it.
+ * `fileWriter`: the writer of the file. `zoneFloors` are {@link floorsWithEffectiveZones}; the caller runs it once the floor zone can be read.
  */
 export function voidFloorZoneOnOpen(
   floors: Floor[],
   zoneFloors: Floor[],
   elements: Element[],
+  fileWriter: number,
 ): { elements: Element[]; walls: VoidFloorZoneChange[]; bases: VoidFloorZoneChange[] } {
   const walls: VoidFloorZoneChange[] = [];
+  const bases: VoidFloorZoneChange[] = [];
+  const lifted = new Set<string>();
+  const top = Math.max(...elements.filter(isStoreyHeightWall).map((wall) => Math.floor(wall.coordinates[0]?.z ?? 0)));
   let current = elements;
   for (const floor of [...floors].sort((a, b) => a.zIndex - b.zIndex)) {
     const zone = storeyFloorZone(floor.zIndex, zoneFloors);
-    if (zone === undefined || !(zone > 0)) continue;
-    const upperFloors = new Set(treatedFloorsOnLevel(floor.zIndex + 1, current));
-    if (upperFloors.size === 0) continue;
-    const wallsOnly = current.filter((el) => !upperFloors.has(el));
-    const ceiling = floor.heightUserOverride === true ? floor.height : storeyCeilingHeight(floor.zIndex, zoneFloors, wallsOnly);
+    if (zone === undefined || !(zone > 0) || storeyAndAbove(floor.zIndex, current).above.length === 0) continue;
+    const unread = new Set(fileWriter < 16 ? treatedFloorsOnLevel(floor.zIndex + 1, current) : []);
+    const read = current.filter((el) => !unread.has(el));
+    const plan = storeyAndAbove(floor.zIndex, read, false);
+    const ceiling = floor.heightUserOverride === true ? floor.height
+      : storeyCeilingHeight(floor.zIndex, zoneFloors, read, (wall) => isMostOf(floorZoneOver(wall, read, plan)));
     if (ceiling === undefined || !(ceiling > 0)) continue;
+    const foot = getCumulativeBaseHeightsByFloorId(floors, current).get(floor.id);
     const raised = new Map<string, FloorZoneWallPatch>();
+    const lines: VoidFloorZoneChange[] = [];
+    let known = floor.heightUserOverride === true;
     for (const wall of storeyWallsOn(floor.zIndex, current)) {
       const h = (wall as { height?: unknown }).height;
-      if (isFloorZoneFace(wall) || typeof h !== 'number' || Math.abs(h - ceiling) > ZONE_OVERRIDE_EPSILON) continue;
-      if (!wallUnderFloorAbove(wall, current) || wallUnderFloorAbove(wall, wallsOnly)) continue;
-      const patch = floorZoneWallShape(wall, ceiling, zone, current);
-      if (!shapeChanges(wall, patch)) continue;
+      if (typeof h !== 'number') continue;
+      const clear = ceiling + (foot ?? 0) - (authoredWallBase(wall) ?? foot ?? 0);
+      // A wall that stood low did not meet the storey above, so it has the ceiling height only.
+      const rule = lifted.has(wall.id) ? { height: clear, extra_json: undefined } : floorZoneWallShape(wall, clear, zone, read, plan);
+      if (!(clear > 0) || topRises({ ...wall, ...rule } as Element, wall).length > 0) continue;
+      const patch = floorZoneWallShape(wall, clear, zone, current);
+      if (topRises(wall, { ...wall, ...patch } as Element).length === 0) {
+        known = true;
+        continue;
+      }
       raised.set(wall.id, patch);
-      walls.push({ what: wall.name, from: h, to: patch.height });
+      lines.push({ what: wall.name, from: h, to: patch.height });
     }
-    if (raised.size === 0) continue;
+    // Where only the walls to raise give the ceiling height, they may have the floor zone already (typed by hand): they do where the top storey is that much lower.
+    if (raised.size === 0 || (!known && Math.abs(ceiling - zone - mostCommonHeight(storeyWallsOn(top, current))) <= ZONE_OVERRIDE_EPSILON)) continue;
+    walls.push(...lines);
     const next = current.map((el) => (raised.has(el.id) ? { ...el, ...raised.get(el.id) } as Element : el));
     const moves = new Map(cascadeWallChangeIfAny(floors, current, next).map(({ elementId, patch }) => [elementId, patch]));
     current = next.map((el) => (moves.has(el.id) ? { ...el, ...moves.get(el.id) } as Element : el));
+    // Where the storey did not move, a wall that stood on a raised wall alone goes up with its openings, and what stood on it.
+    const under = current.filter((el) => raised.has(el.id));
+    const low = new Set(storeyWallsOn(floor.zIndex + 1, current).filter((wall) => Math.abs((authoredWallBase(wall) ?? NaN) - (foot ?? 0) - ceiling) <= ZONE_OVERRIDE_EPSILON
+      && under.some((below) => wallsAlong(below, wall))));
+    const lowNames = new Set([...low].map((wall) => `${wall.zoneId}|${wall.name}`));
+    for (const wall of low) lifted.add(wall.id);
+    const stood = [...wallsOnWallsBelow(current).keys()];
+    const byId = Object.fromEntries(current.map((el) => {
+      const base = authoredWallBase(el);
+      const lifts = base !== undefined && (low.has(el) || (typeof el.parent_element === 'string' && lowNames.has(`${el.zoneId}|${el.parent_element}`)));
+      return [el.id, lifts ? { ...el, base_height: roundToTwoDecimals(base + zone) } as Element : el];
+    }));
+    for (const { id, base_height } of standOnWallsBelow(byId, stood)) byId[id] = { ...byId[id]!, base_height } as Element;
+    bases.push(...current.flatMap((el) => (byId[el.id] === el ? [] : [{ what: `${el.name} base height`, from: authoredWallBase(el)!, to: authoredWallBase(byId[el.id]!)! }])));
+    current = current.map((el) => byId[el.id]!);
   }
   if (walls.length === 0) return { elements, walls, bases: [] };
   const before = getCumulativeBaseHeightsByFloorId(floors, elements);
   const after = getCumulativeBaseHeightsByFloorId(floors, current);
-  const bases = floors.flatMap((floor) => {
+  const storeys = floors.flatMap((floor) => {
     const [from, to] = [before.get(floor.id), after.get(floor.id)];
     return from != null && to != null && Math.abs(to - from) > ZONE_OVERRIDE_EPSILON
-      ? [{ what: fhsFloorCodeForCanvasFloor(floor.zIndex), from: roundToTwoDecimals(from), to: roundToTwoDecimals(to) }] : [];
+      ? [{ what: `${fhsFloorCodeForCanvasFloor(floor.zIndex)} base`, from: roundToTwoDecimals(from), to: roundToTwoDecimals(to) }] : [];
   });
-  return { elements: current, walls, bases };
+  return { elements: current, walls, bases: [...storeys, ...bases] };
 }
 
 /**
@@ -2983,6 +3066,74 @@ export function partFloorZoneOnOpen(zoneFloors: Floor[], elements: Element[]): {
   }
   if (walls.length === 0) return { elements, walls };
   return { elements: elements.map((el) => (changed.has(el.id) ? { ...el, ...changed.get(el.id) } as Element : el)), walls };
+}
+
+/** A wall {@link splitWallTopsOnOpen} corrected: `from` and `to`, its height; `top`, its old top. */
+export interface SplitWallTopChange { id: string; what: string; from: number; to: number; top: number }
+
+/**
+ * Writer 41 and before gave a wall split for a bay or conservatory the floor zone by its pieces, not by where a floor is
+ * over it: a piece, or the wall over the part, had it with no floor above, did not have it under one, or sloped where it
+ * steps. Each piece takes the top a fixed editor gives it ({@link floorZoneWallShape}) from the storey's ceiling height,
+ * and a wall of the storey above that stood on it stands on it now ({@link standOnWallsBelow}). No other wall changes, and
+ * the storey's ceiling height is read from its other walls.
+ * Only a top Vulcan can have given is changed: each point of it is at the ceiling height or a floor zone over that, on a
+ * wall that a floor is over, wholly or in part, a floor zone over the ceiling. Any other top was typed or drawn, and stays, as does a wall with one level top that should be level. A piece of no length has no line in `walls`.
+ * `bundles`: the parts whose wall has such tops only, and is higher now. `zoneFloors` are {@link floorsWithEffectiveZones}.
+ */
+export function splitWallTopsOnOpen(zoneFloors: Floor[], elements: Element[]): { elements: Element[]; walls: SplitWallTopChange[]; bases: VoidFloorZoneChange[]; bundles: string[] } {
+  const near = (a: number, b: number) => Math.abs(a - b) <= ZONE_OVERRIDE_EPSILON;
+  const walls: SplitWallTopChange[] = [];
+  const bundles: string[] = [];
+  const byId: Record<string, Element> = Object.fromEntries(elements.map((el) => [el.id, el]));
+  const pieces = elements.filter((el) => getHostSplit(el) && isVerticalLineWall(el));
+  for (const host of pieces.filter((el) => getHostSplit(el)!.host)) {
+    const { bundle_id: id, line } = getHostSplit(host)!;
+    const level = Math.floor(line[0]!.z);
+    const rest = elements.filter((el) => !getHostSplit(el));
+    const [foot, zone, ceiling] = [authoredWallBase(host), storeyFloorZone(level, zoneFloors), storeyCeilingHeight(level, zoneFloors, rest)];
+    if (foot === undefined || !zone || !ceiling) continue;
+    // Where no wall without a floor over it is at that ceiling height, the walls it was read from may be wrong.
+    const open = storeyWallsOn(level, rest).filter((wall) => storeyOverRuns(wall, elements).length === 0);
+    if (open.length > 0 && !open.some((wall) => near((wall as { height?: number }).height ?? NaN, ceiling))) continue;
+    const whole = { ...host, coordinates: line, height: ceiling, extra_json: undefined } as Element;
+    const own = pieces.filter((el) => getHostSplit(el)!.bundle_id === id);
+    if (storeyOverRuns(whole, elements).length === 0 || !meetsStoreyAbove(whole, elements, [zone], ZONE_OVERRIDE_EPSILON)) continue;
+    const given = own.flatMap((wall) => {
+      const clear = Math.round((foot + ceiling - (authoredWallBase(wall) ?? foot)) * 1000) / 1000;
+      const { height } = wall as { height?: unknown };
+      const tops = readProfiledLineFace(wall.extra_json)?.top_profile.map((q) => q.h) ?? [height];
+      // The wall over the part has a drawn shape from the part's roof; another piece has one where the user drew it.
+      return clear > 0 && typeof height === 'number' && (isStoreyHeightWall(wall) || isOverPart(wall))
+        && tops.every((top) => typeof top === 'number' && (near(top, clear) || near(top, clear + zone))) ? [{ wall, clear, height }] : [];
+    });
+    // A wall level now that should be level keeps its height: the file does not say who set it.
+    const tops = given.filter(({ wall }) => getElementGrossArea(wall) > 0).flatMap(({ wall }) => Object.values(lineFaceTopRange(wall, 0, 1)).map((h) => h + (authoredWallBase(wall) ?? foot)));
+    const right = foot + ceiling + (wallUnderFloorAbove(whole, elements) ? zone : 0);
+    if (floorZoneStepRuns(whole, elements) === null && tops.every((top) => near(top, tops[0]!) && !near(top, right))) continue;
+    let higher = false;
+    for (const { wall, clear, height } of given) {
+      // A slope Vulcan gave it goes, as a step does.
+      const face = readProfiledLineFace(wall.extra_json);
+      const patch = floorZoneWallShape(face ? { ...wall, extra_json: { ...wall.extra_json, geometry_face: { ...face, set_by: FLOOR_ZONE_FACE } } } as Element : wall, clear, zone, elements);
+      const now = { ...wall, ...patch } as Element;
+      const rises = topRises(wall, now);
+      if (rises.length === 0) continue;
+      higher ||= rises.some((rise) => rise > 0);
+      byId[wall.id] = now;
+      if (patch.area > 0) walls.push({ id: wall.id, what: wall.name, from: height, to: patch.height, top: roundToTwoDecimals((authoredWallBase(wall) ?? foot) + height) });
+    }
+    if (higher && given.length === own.length) bundles.push(id);
+  }
+  const changed = new Set(elements.flatMap((el) => (byId[el.id] === el ? [] : [el.id])));
+  if (changed.size === 0) return { elements, walls, bundles, bases: [] };
+  const stood = [...wallsOnWallsBelow(elements)].filter(([, under]) => under.some((wall) => changed.has(wall.id))).map(([wall]) => wall);
+  const bases = standOnWallsBelow(byId, stood).map(({ id, base_height }) => {
+    const was = byId[id]!;
+    byId[id] = { ...was, base_height } as Element;
+    return { what: was.name, from: authoredWallBase(was)!, to: base_height };
+  });
+  return { elements: elements.map((el) => byId[el.id]!), walls, bundles, bases };
 }
 
 /**
@@ -3471,9 +3622,9 @@ function carryWallBases(oldFloors: readonly StackFloor[], newFloors: readonly St
   for (const floor of order) {
     const old = oldByZ.get(floor.zIndex);
     if (old?.wallBase === undefined || floor.baseHeightUserOverride === true || old.baseHeightUserOverride === true) continue;
-    const moved = floor.zIndex === 0
-      ? 0
-      : fromNeighbour(next, nextByZ, floor.zIndex) - fromNeighbour(oldFloors, oldByZ, floor.zIndex);
+    const base = floor.zIndex === 0 ? old.wallBase : fromNeighbour(next, nextByZ, floor.zIndex);
+    // A storey that stands there already (its walls below came back under it) stays.
+    const moved = Math.abs(base - old.wallBase) < ZONE_OVERRIDE_EPSILON ? 0 : base - fromNeighbour(oldFloors, oldByZ, floor.zIndex);
     (floor as { wallBase?: number }).wallBase = roundToTwoDecimals(old.wallBase + moved);
   }
   return next;

@@ -49,6 +49,8 @@ export type HistoryEntry = {
   selection: GeometryState['selection'];
   selectedElementIds: string[];
   selectedKeys: Record<string, string>;
+  /** What the step also changed outside the document (files, the library): undo and redo of the step call it. */
+  follow?: (isUndo: boolean) => void;
 };
 
 const elementKey = (state: Pick<GeometryState, 'zones' | 'elementsById'>, id: string): string | undefined => {
@@ -119,7 +121,7 @@ export interface HistorySlice {
    * History is captured automatically after every change, so callers only add
    * an immediate, labelled step.
    */
-  saveToHistory: (source?: string) => void;
+  saveToHistory: (source?: string, follow?: HistoryEntry['follow']) => void;
   /** No-op kept for callers; the automatic document pass covers it. */
   saveToHistoryDebounced: () => void;
   /** Internal: make the current document the only history entry (load, New Document). */
@@ -160,6 +162,8 @@ export interface HistorySlice {
   asEditFollowUp: <T>(write: () => T) => T;
   /** Runs an edit of several writes as one undo step: one that throws, or gives a `problem`, leaves the model and its undo steps as they were. */
   allOrNothing: <T>(write: () => T) => T;
+  /** Notes the selection. The function it returns selects again what a redraw took out and put back with its id. */
+  noteSelection: () => () => void;
   /** True inside `allOrNothing`: a draw that owns what its writes mean. */
   inWholeEdit: () => boolean;
 }
@@ -219,7 +223,7 @@ export const createHistorySlice: GeometryStoreSlice = (set, get, api) => {
     if (cached) documentCsvCache = { state: get(), csv: cached.csv };
   };
 
-  const capture = (label: string) => {
+  const capture = (label: string, follow?: HistoryEntry['follow']) => {
     if (captureTimer !== null) {
       clearTimeout(captureTimer);
       captureTimer = null;
@@ -249,7 +253,7 @@ export const createHistorySlice: GeometryStoreSlice = (set, get, api) => {
     selectionBeforeEdit = null;
     const history = [
       ...kept,
-      { seq: nextHistorySeq += 1, csv, floors: state.floors, currentFloorId: state.currentFloorId, label, ...entrySelection(state) },
+      { seq: nextHistorySeq += 1, csv, floors: state.floors, currentFloorId: state.currentFloorId, label, ...entrySelection(state), ...(follow ? { follow } : {}) },
     ].slice(-state.maxHistorySize);
     setHistory({
       history,
@@ -313,6 +317,7 @@ export const createHistorySlice: GeometryStoreSlice = (set, get, api) => {
       canUndo: target > 0,
       canRedo: target < history.length - 1,
     });
+    (index < 0 ? state.history[state.historyIndex] : entry)?.follow?.(index < 0);
     logGeometryHistory(index < 0 ? 'undo:applied' : 'redo:applied', { toIndex: target });
   };
 
@@ -405,10 +410,10 @@ export const createHistorySlice: GeometryStoreSlice = (set, get, api) => {
     // automatic); delete them in a later pass.
     // The editor's own writes add no step (`writeAs`): a follower's add inside a user edit (a part
     // drawn again after a move) rides in that edit's step, which the pending capture takes.
-    saveToHistory: (source = 'unspecified') => {
+    saveToHistory: (source = 'unspecified', follow) => {
       if (systemWriteDepth > 0) return;
       if (wholeEdit) wholeEdit.label ??= source;
-      else capture(source);
+      else capture(source, follow);
     },
     saveToHistoryDebounced: () => {},
     seedHistory: (label, csv) => {
@@ -436,6 +441,13 @@ export const createHistorySlice: GeometryStoreSlice = (set, get, api) => {
     inDocumentLoad: () => documentLoadDepth > 0,
     asEditFollowUp: (write) => asSystem('derived', write),
     inWholeEdit: () => wholeEdit !== null,
+    noteSelection: () => {
+      const { selection, selectedElementIds } = get();
+      return () => {
+        const now = get();
+        if (now.selection !== selection || now.selectedElementIds !== selectedElementIds) set(survivingSelection({ ...now, selection, selectedElementIds }));
+      };
+    },
     allOrNothing: (write) => {
       const before = get();
       const outer = wholeEdit;

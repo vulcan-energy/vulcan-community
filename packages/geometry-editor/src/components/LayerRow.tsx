@@ -38,7 +38,7 @@ const quiet: React.CSSProperties = { fontSize: 11, color: 'var(--text-secondary)
  * its thickness in mm and a quiet R. The one row for every layer editor (an element's layers and
  * an existing wall's). A click on the name opens the row; what it shows open goes in `details`.
  */
-export function LayerRow({ label, children, thickness, r, rTitle, onReset, active, drag, actions, before, details }: {
+export function LayerRow({ label, children, thickness, r, onReset, active, drag, actions, before, details }: {
   /** The row's name for its controls ("Layer 2"). */
   label: string;
   /** The row's name (`LayerRowName`). */
@@ -51,8 +51,6 @@ export function LayerRow({ label, children, thickness, r, rTitle, onReset, activ
   thickness?: Readonly<{ valueMm: number | ''; placeholder?: string; blankRefusal?: string; onChange: (mm: number | undefined) => void }>;
   /** The layer's thermal resistance (m²·K/W), shown quietly. */
   r?: number;
-  /** How R follows from the layer ("R = 0.2 m ÷ 1.05 = 0.19 m²·K/W"), on hover. */
-  rTitle?: string;
   /** An edited row: ↺ puts it back. */
   onReset?: () => void;
   /** The row open for editing, highlighted like an edited one. */
@@ -148,7 +146,7 @@ export function LayerRow({ label, children, thickness, r, rTitle, onReset, activ
           />
         )}
         {blankRefused && <span id={blankMessageId} className="number-input-message-hidden">{thickness?.blankRefusal}</span>}
-        <span style={{ ...quiet, width: R_WIDTH, flexShrink: 0, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }} title={rTitle ?? 'R (m²·K/W)'} data-layer-r>
+        <span style={{ ...quiet, width: R_WIDTH, flexShrink: 0, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }} title="R (m²·K/W)" data-layer-r>
           {r === undefined ? '' : r.toFixed(2)}
         </span>
         {actions}

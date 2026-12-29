@@ -1893,7 +1893,7 @@ describe('roof part', () => {
         'Name,Type,generation_type,pitch,orientation360,base_height,peak_power,width,height,coords,extra_json',
         'PV 1,OnSiteGeneration,PhotovoltaicSystem,,,,,4,1.5,"2,0.2,1|6,0.2,1|6,1.2,1|2,1.2,1","{""EnergySupply"":""mains elec"",""shading"":[],""mounting_type"":""rail-mounted""}"', ''].join('\n');
       const opened = createGeometryStore();
-      expect(opened.getState().loadFromCSV(file).notices).toEqual(['Opening the model drew Roof 1 from its measurements and raised the walls under its room.']);
+      expect(opened.getState().loadFromCSV(file).notices).toEqual(['Opening the model drew Roof 1 from its measurements and raised the walls under its room (Front from 2.5 m to 2.75 m, East from 2.5 m to 2.75 m, Rear from 2.5 m to 2.75 m and Party from 2.5 m to 2.75 m).']);
       const panel = Object.values(opened.getState().elementsById).find((e) => e.name === 'PV 1') as unknown as { _pvHostRoofId: string; pitch: number; orientation360: number; base_height: number };
       const roof = opened.getState().elementsById[panel._pvHostRoofId] as unknown as { pitch: number; orientation360: number };
       expect([panel.pitch, panel.orientation360]).toEqual([roof.pitch, roof.orientation360]);
@@ -1928,7 +1928,7 @@ describe('roof part', () => {
       expect(heights(again)).toEqual(drawn.map(([name, h]) => [name, h === 2.65 ? 2.4 : h]));
       const file = again.getState().generateCSV().split('\n').filter((line) => !line.startsWith('Provenance,')).join('\n');
       const opened = createGeometryStore();
-      expect(opened.getState().loadFromCSV(file).notices).toEqual(['Opening the model drew Roof 1 from its measurements and raised the walls under its room.']);
+      expect(opened.getState().loadFromCSV(file).notices).toEqual(['Opening the model drew Roof 1 from its measurements and raised the walls under its room (Front from 2.4 m to 2.65 m, East from 2.4 m to 2.65 m, Rear from 2.4 m to 2.65 m and Party from 2.4 m to 2.65 m).']);
       expect(heights(opened)).toEqual(drawn);
       expect(createGeometryStore().getState().loadFromCSV(opened.getState().generateCSV()).notices).toEqual([]);
     });
@@ -1964,7 +1964,7 @@ describe('roof part', () => {
       const opened = createGeometryStore();
       const { notices, noticeKinds } = opened.getState().loadFromCSV(file);
       expect(upper(opened)).toEqual([['Front 1', 2.5], ['East 1', 2.5], ['Rear 1', 2.5], ['West 1', 2.5], ['House roof', 5]]);
-      expect(notices).toEqual(['Opening the model drew Roof 1 from its measurements and raised the walls under its room.']);
+      expect(notices).toEqual(['Opening the model drew Roof 1 from its measurements and raised the walls under its room (Ext S from 2.25 m to 2.5 m, Ext E from 2.25 m to 2.5 m and Ext N from 2.25 m to 2.5 m).']);
       expect(noticeKinds).not.toContain('values');
       const members = Object.values(opened.getState().elementsById).filter((e) => getHemieBundle(e)?.kind === 'roof');
       const knee = members.find((m) => getHemieBundle(m)!.role.startsWith('knee'))!;
@@ -2023,14 +2023,14 @@ describe('roof part', () => {
       expect(loaded.warnings).toEqual([]);
       // Drawing it moves the walls under the room up by the floor zone, and the zone's values with the
       // room: the draw's sentence covers them, in one line.
-      expect(loaded.notices).toEqual(['Opening the model drew Roof 1 from its measurements and raised the walls under its room.']);
+      expect(loaded.notices).toEqual(['Opening the model drew Roof 1 from its measurements and raised the walls under its room (Front from 2.5 m to 2.63 m and Rear from 2.5 m to 2.63 m).']);
       expect(opened.getState().generateCSV()).toBe(saved);
       // A file that states the zone's values with the room in them (as an outside tool works them
       // out): they are what a Save writes, so the notice does not list them.
       const zoneRow = (csv: string) => csv.split('\n').find((line) => line.startsWith('Zone 1,Zone,'))!;
       expect(zoneRow(parametersOnly)).not.toBe(zoneRow(saved));
       const statedWithRoom = parametersOnly.replace(zoneRow(parametersOnly), zoneRow(saved));
-      expect(createGeometryStore().getState().loadFromCSV(statedWithRoom).notices).toEqual(['Opening the model drew Roof 1 from its measurements and raised the walls under its room.']);
+      expect(createGeometryStore().getState().loadFromCSV(statedWithRoom).notices).toEqual(['Opening the model drew Roof 1 from its measurements and raised the walls under its room (Front from 2.5 m to 2.63 m and Rear from 2.5 m to 2.63 m).']);
       // Walls saved with no height (column 6 blank): the notice says nothing of raising them.
       const walls = new Set(Object.values(again.getState().elementsById).filter((e) => e.coordinates?.length === 2 && !getHemieBundle(e) && e.type === 'BuildingElementOpaque').map((e) => `${e.name},`));
       expect(walls.size).toBe(4);
@@ -2757,7 +2757,7 @@ describe('roof part', () => {
       const { opened, loaded } = openWhileRulesLoad(file, undrawn);
       expect(loaded.warnings).toEqual([]);
       expect(loaded.notices).toEqual([]);
-      expect(opened.getState().lateLoadNotice).toContain('Opening the model drew Roof 1 from its measurements and raised the walls under its room.');
+      expect(opened.getState().lateLoadNotice).toContain('Opening the model drew Roof 1 from its measurements and raised the walls under its room (Front from 2.5 m to 2.63 m and Rear from 2.5 m to 2.63 m).');
       expect(opened.getState().generateCSV()).toBe(saved);
     });
 
@@ -2820,7 +2820,7 @@ describe('roof part', () => {
         const opened = createGeometryStore();
         const loaded = opened.getState().loadFromCSV(file);
         expect(loaded.warnings).toEqual([]);
-        expect(loaded.notices).toEqual(['Opening the model drew Roof 1 from its measurements and raised the walls under its room.']);
+        expect(loaded.notices).toEqual(['Opening the model drew Roof 1 from its measurements and raised the walls under its room (Front from 2.5 m to 2.63 m and Rear from 2.5 m to 2.63 m).']);
         expect(opened.getState().generateCSV()).toBe(name ? saved.replace(/^Roof 1 Front slope,/m, `${name},`) : saved);
       }
     });

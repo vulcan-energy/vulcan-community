@@ -53,6 +53,8 @@ export interface GroundExposedPerimeterDetails {
   bareM: number;
   /** Length that may be exposed with no wall drawn on it: the bare edges, and the corners that an outside wall does not reach. */
   maybeExposedM: number;
+  /** Length of outside wall over the openings of bays (the strip over a low bay), which a Vulcan before writer 43 counted. */
+  bayOpeningM: number;
   exposedRuns: GroundExposedPerimeterRun[];
   excludedRuns: GroundExposedPerimeterRun[];
   linkedLineCount: number;
@@ -376,45 +378,45 @@ export function wallStretchesBetweenFloors(
 const bundleOf = (el: Element) => (el.extra_json as { hemie_bundle?: { kind?: unknown } } | undefined)?.hemie_bundle;
 
 /**
- * The ground floors of a storey, bays' aside. A part the model does not enter (a separated or unheated conservatory) is
- * outside the dwelling: a floor's edge against its floor is exposed.
+ * The floors that can meet a part's ground floor on a storey: the storey's treated floors, also one that is no ground
+ * floor (over a basement), and the ground floors of the parts the model enters. A part it does not enter (a separated or
+ * unheated conservatory) is outside the dwelling: a floor's edge against its floor is exposed.
  */
-const enteredGrounds = (elements: Element[], storey: number): Element[] => elements.filter((el) => el.type === 'BuildingElementGround'
-  && !el.isPlaceholder && (el.coordinates?.length ?? 0) >= 3 && elementFloorIndex(el) === storey && bundleOf(el)?.kind !== 'bay'
-  && partEntered(bundleOf(el)));
-
-/** The stretches of wall between a ground floor and the ground floor of a part the model enters. */
-const wallStretchesBesideParts = (elements: Element[], storey: number, of: Element): WallStretchBetweenFloors[] => {
-  const grounds = enteredGrounds(elements, storey);
-  if (!grounds.some((ground) => isEnteredPartFloor(bundleOf(ground)))) return [];
-  return wallStretchesBetweenFloors(elements, storey, of, grounds)
-    .filter(({ floorElements }) => floorElements.some((floor) => isEnteredPartFloor(bundleOf(floor))));
+const enteredFloors = (elements: Element[], storey: number): Element[] => {
+  const parts = elements.filter((el) => el.type === 'BuildingElementGround' && !el.isPlaceholder
+    && (el.coordinates?.length ?? 0) >= 3 && elementFloorIndex(el) === storey && isEnteredPartFloor(bundleOf(el)));
+  return parts.length ? [...sharedEdgeFloors(elements, storey), ...parts] : [];
 };
 
+/** The stretches of wall between a floor and the ground floor of a part the model enters. */
+const wallStretchesBesideParts = (elements: Element[], storey: number, of: Element): WallStretchBetweenFloors[] =>
+  wallStretchesBetweenFloors(elements, storey, of, enteredFloors(elements, storey))
+    .filter(({ floorElements }) => floorElements.some((floor) => isEnteredPartFloor(bundleOf(floor))));
+
 /**
- * The lines where a ground floor meets the ground floor of a part the model enters (`partEntered`:
- * a conservatory open to the dwelling; a bay's aside) on one storey. That length is inside the dwelling, so it is no floor's exposed perimeter;
- * the part's own rules, not these lines, take its host wall out. A bay floor keeps the converter's
- * rule: the converter joins it to its floor and takes the walled stretch of its opening off then
+ * The lines where a floor meets the ground floor of a part the model enters (`partEntered`:
+ * a bay, or a conservatory open to the dwelling) on one storey. That length is inside the dwelling, so it is no floor's
+ * exposed perimeter, also under a strip of wall over the opening; the part's own rules, not these lines, take its host wall
+ * out. This is the one owner of the rule: the converter adds a bay floor's perimeter to its floor's as it is
  * (`vulcan-model-transform` `join_bay_floors`).
  */
 function sharedPartGroundEdges(
   elements: Element[],
   storey: number,
 ): Array<{ edge: PlanEdge; floors: [string, string]; floorElements: [Element, Element] }> {
-  const grounds = enteredGrounds(elements, storey);
+  const floors = enteredFloors(elements, storey);
   const out: Array<{ edge: PlanEdge; floors: [string, string]; floorElements: [Element, Element] }> = [];
-  for (let i = 0; i < grounds.length; i += 1) {
-    for (const other of grounds.slice(i + 1)) {
-      if (!isEnteredPartFloor(bundleOf(grounds[i]!)) && !isEnteredPartFloor(bundleOf(other))) continue;
-      for (const edge of planEdges(grounds[i]!)) {
+  for (let i = 0; i < floors.length; i += 1) {
+    for (const other of floors.slice(i + 1)) {
+      if (!isEnteredPartFloor(bundleOf(floors[i]!)) && !isEnteredPartFloor(bundleOf(other))) continue;
+      for (const edge of planEdges(floors[i]!)) {
         for (const otherEdge of planEdges(other)) {
           const interval = overlapIntervalOnEdge(edgeAsLine(otherEdge), edge, SHARED_FLOOR_EDGE_TOL_M);
-          if (!interval || !onOppositeSides(edge, interval, grounds[i]!, other)) continue;
+          if (!interval || !onOppositeSides(edge, interval, floors[i]!, other)) continue;
           out.push({
             edge: [pointOnEdge(edge, interval[0]), pointOnEdge(edge, interval[1])],
-            floors: [lineLabel(grounds[i]!), lineLabel(other)],
-            floorElements: [grounds[i]!, other],
+            floors: [lineLabel(floors[i]!), lineLabel(other)],
+            floorElements: [floors[i]!, other],
           });
         }
       }
@@ -425,11 +427,11 @@ function sharedPartGroundEdges(
 
 /**
  * True for the `hemie_bundle` of a ground floor that `sharedPartGroundEdges` takes as a part's
- * floor: a part the model enters, not a bay. Without one on a storey, no floor there has such a
+ * floor: a part the model enters. Without one on a storey, no floor there has such a
  * stretch.
  */
 export function isEnteredPartFloor(bundle: { kind?: unknown } | undefined): boolean {
-  return bundle?.kind !== undefined && bundle.kind !== 'bay' && partEntered(bundle);
+  return bundle?.kind !== undefined && partEntered(bundle);
 }
 
 /** Distance off a shared line at which each floor's interior is looked for (m): `geometry_tolerances.json`. */
@@ -785,6 +787,7 @@ export function computeGroundExposedPerimeterDetails(
   const excludedRuns: GroundExposedPerimeterRun[] = [];
   const exposedIntervalsByEdge = new Map<number, Array<[number, number]>>();
   const linkedIntervalsByEdge = new Map<number, Array<[number, number]>>();
+  const outsideWallsByEdge = new Map<number, Array<[number, number]>>();
   let linkedLineCount = 0;
   // Where this floor meets another treated floor of its storey, or a part's ground floor, the
   // outline is inside the dwelling.
@@ -800,16 +803,18 @@ export function computeGroundExposedPerimeterDetails(
     ...wallStretchesBesideParts(Object.values(elementsById), storey, ground),
   ];
   const plan = planFloor(ground);
+  const ofBay = ({ floorElements }: { floorElements: [Element, Element] }) => floorElements.some((floor) => bundleOf(floor)?.kind === 'bay');
   const sharedByEdge = edges.map((edge) => {
     const beside = between.flatMap((stretch) => {
       const run = besideEdge(stretch.edge, edge, FLOOR_REACH_M);
       const side = stretch.floorElements[0].id === ground.id ? 1 : -1;
-      return run && sideOfFloor(stretch.edge, edge, plan) === side ? [{ interval: [run.start, run.end] as [number, number], floors: stretch.floorElements.map(lineLabel) as [string, string] }] : [];
+      return run && sideOfFloor(stretch.edge, edge, plan) === side ? [{ interval: [run.start, run.end] as [number, number], floors: stretch.floorElements.map(lineLabel) as [string, string], bay: ofBay(stretch) }] : [];
     });
     const intervals = mergeIntervals([...sharedFloorIntervalsOnEdge(edge, shared), ...beside.map(({ interval }) => interval)]);
+    const bays = mergeIntervals([...sharedFloorIntervalsOnEdge(edge, shared.filter(ofBay)), ...beside.filter(({ bay }) => bay).map(({ interval }) => interval)]);
     const floors = shared.find(({ edge: sharedEdge }) =>
       overlapIntervalOnEdge(edgeAsLine(sharedEdge), edge, SHARED_FLOOR_EDGE_TOL_M) !== null)?.floors ?? beside[0]?.floors;
-    return { intervals, floors };
+    return { intervals, bays, floors };
   });
 
   for (const element of Object.values(elementsById)) {
@@ -842,6 +847,7 @@ export function computeGroundExposedPerimeterDetails(
           const linkedIntervals = linkedIntervalsByEdge.get(edgeIndex) ?? [];
           linkedIntervals.push(interval);
           linkedIntervalsByEdge.set(edgeIndex, linkedIntervals);
+          outsideWallsByEdge.set(edgeIndex, [...(outsideWallsByEdge.get(edgeIndex) ?? []), interval]);
           const { intervals: inside, floors } = sharedByEdge[edgeIndex]!;
           const outside = subtractIntervals([interval], inside);
           const outsideM = outside.reduce((sum, [start, end]) => sum + end - start, 0);
@@ -885,12 +891,10 @@ export function computeGroundExposedPerimeterDetails(
     }
   }
 
-  let total = 0;
-  for (const intervals of exposedIntervalsByEdge.values()) {
-    for (const [start, end] of mergeIntervals(intervals)) {
-      total += end - start;
-    }
-  }
+  const lengthOf = (intervals: Array<[number, number]>) => mergeIntervals(intervals).reduce((sum, [start, end]) => sum + end - start, 0);
+  const total = [...exposedIntervalsByEdge.values()].reduce((sum, intervals) => sum + lengthOf(intervals), 0);
+  const bayOpeningM = [...outsideWallsByEdge].reduce((sum, [edgeIndex, walls]) =>
+    sum + lengthOf(walls) - lengthOf(subtractIntervals(mergeIntervals(walls), sharedByEdge[edgeIndex]!.bays)), 0);
   let bareM = edges.length === 0 ? Infinity : 0;
   let maybeExposedM = 0;
   edges.forEach(([a, b], edgeIndex) => {
@@ -906,6 +910,7 @@ export function computeGroundExposedPerimeterDetails(
     shapePerimeterM: shapePerimeterM(ground),
     bareM,
     maybeExposedM,
+    bayOpeningM,
     exposedRuns,
     excludedRuns,
     linkedLineCount,

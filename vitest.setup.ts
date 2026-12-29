@@ -35,3 +35,15 @@ if (typeof globalThis.matchMedia === 'undefined') {
     dispatchEvent: vi.fn(),
   }));
 }
+
+// Web Locks (Chromium has them; jsdom does not): one request after the other for each name, which is all that the editor uses.
+if (!globalThis.navigator.locks) {
+  const last = new Map<string, Promise<unknown>>();
+  Object.defineProperty(globalThis.navigator, 'locks', { configurable: true, value: {
+    request: (name: string, run: () => Promise<unknown>) => {
+      const done = (last.get(name) ?? Promise.resolve()).then(run, run);
+      last.set(name, done);
+      return done;
+    },
+  } });
+}
