@@ -43,9 +43,9 @@
     "fast-check": "4.11.0",
     "globals": "16.3.0",
     "jsdom": "26.1.0",
-    "react-doctor": "0.5.6",
+    "react-doctor": "0.9.23",
     "typescript": "5.8.3",
-    "typescript-eslint": "8.39.0",
+    "typescript-eslint": "8.79.0",
     "vitest": "5.1.2"
   }
 }
