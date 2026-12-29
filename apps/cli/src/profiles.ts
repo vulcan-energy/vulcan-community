@@ -56,27 +56,30 @@ export const cliArealHeatCapacityForPin: PinnedArealHeatCapacity = (id) =>
 
 /**
  * The profile a CSV's TargetBundleId pins: fhs for the HEM:FHS 1.0.0a7 pin, epc for a HEM:EPC 0.13.2 pin, undefined
- * for no pin. Any other pin is refused: the CLI has none of its files. `fix` is the refusal's last sentence: what the
- * command that asks can do instead.
+ * for no pin. Any other pin is refused: the CLI has none of its files.
  */
-export function pinnedCliProfile(targetBundleId: string | undefined, fix = 'Use Vulcan to prepare this model.'): CliModelProfile | undefined {
+export function pinnedCliProfile(targetBundleId: string | undefined): CliModelProfile | undefined {
   if (!targetBundleId) return undefined;
   const id = targetEngineId(targetBundleId);
   if (id === A7_TARGET_BUNDLE_ID) return 'fhs';
   if (isEpcTargetPin(id)) return 'epc';
-  throw new Error(`CSV pins TargetBundleId '${targetBundleId}'. This CLI has the HEM:FHS 1.0.0a7 and HEM:EPC 0.13.2 targets only. ${fix}`);
+  throw new Error(`CSV pins TargetBundleId '${targetBundleId}'. This CLI has the HEM:FHS 1.0.0a7 and HEM:EPC 0.13.2 targets only. Use Vulcan to prepare this model.`);
 }
 
+/** Whether a CSV pins a HEM:FHS version that the CLI has no files for: check and thermal-bridges read it as HEM:FHS, and check says so. */
+export const pinsOtherFhs = (targetBundleId: string | undefined): boolean =>
+  !!targetBundleId && /^\w+-fhs-/.test(targetBundleId) && targetEngineId(targetBundleId) !== A7_TARGET_BUNDLE_ID;
+
 /**
- * The target a CLI command reads a CSV as, the one rule for check, convert and preflight: --profile when given, else
- * the CSV's pin, else an unpinned CSV's model type (FHS, or Core when ComplianceValidationEnabled is FALSE).
+ * The target a CLI command reads a CSV as, the one rule for check, convert, preflight and thermal-bridges: --profile when
+ * given, else HEM:FHS for a pin of any version of it (convert still refuses one it cannot convert), else the CSV's pin,
+ * else an unpinned CSV's model type (FHS, or Core when ComplianceValidationEnabled is FALSE).
  */
 export function cliTargetProfile(
   metadata: Readonly<{ targetBundleId?: string; complianceSettings: Readonly<{ complianceValidationCell?: string }> }>,
   flag: string | undefined,
-  pinFix?: string,
 ): CliModelProfile {
   return cliModelProfile(flag)
-    ?? pinnedCliProfile(metadata.targetBundleId, pinFix)
+    ?? (pinsOtherFhs(metadata.targetBundleId) ? 'fhs' : pinnedCliProfile(metadata.targetBundleId))
     ?? csvModelProfile(undefined, metadata.complianceSettings.complianceValidationCell);
 }

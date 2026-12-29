@@ -15,7 +15,7 @@ import type { MissingElement, ValidationIssue } from '../../../packages/geometry
 import { configureGeometrySchemaAssetSource } from '../../../packages/geometry-editor/src/lib/geometrySchemaPort';
 import { communitySchemaText } from '../../geometry-editor/src/communitySchemaAssets';
 import { epcSchemaText } from './convert';
-import { cliArealHeatCapacityForPin, cliSchemaPort, cliTargetProfile, savedCsvRulesForProfile, type CliModelProfile } from './profiles';
+import { cliArealHeatCapacityForPin, cliSchemaPort, cliTargetProfile, pinsOtherFhs, savedCsvRulesForProfile, type CliModelProfile } from './profiles';
 import { csvForProfile, csvWithRoofPartsDrawnOrThrow } from './roofPartsOnOpen';
 import { createGeometryStore } from '../../../packages/geometry-editor/src/stores/geometryStore';
 import { openedModelChecks, PRODUCT_DATA_NOT_CHECKED, unreadDefaultsNote } from '../../../packages/geometry-editor/src/stores/openedModelChecks';
@@ -118,8 +118,7 @@ export async function checkGeometryCsv(csvArg: string, profile?: CliModelProfile
   const csvPath = resolve(csvArg);
   const saved = readFileSync(csvPath, 'utf8');
   const savedParsed = parseCsvToGeometry(saved);
-  // Only check can read a pin it has no files for, against a schema the user names.
-  const targetProfile = cliTargetProfile(savedParsed.metadata, profile, 'Use Vulcan to prepare this model, or give --profile fhs, core or epc to check it against that schema.');
+  const targetProfile = cliTargetProfile(savedParsed.metadata, profile);
   // The file is read with the converter's rules (the rooms in the roof, a window's mid height, the fabric presets).
   const wasm = await loadModelWasm();
   registerModelRules(wasm as unknown as Record<string, unknown>, 'run scripts/build-model-wasm.sh, then rebuild the CLI.');
@@ -145,10 +144,13 @@ export async function checkGeometryCsv(csvArg: string, profile?: CliModelProfile
   const partFData = complianceValidationEnabled
     ? selectPartFData({ ...state, elements, defaults: state.defaultsJson, defaultsLookup: state.getDefaultsLookup() })
     : undefined;
+  const otherFhs = targetProfile === 'fhs' && pinsOtherFhs(savedParsed.metadata.targetBundleId);
   const notes = [
     // The first open's lines, where a roof was drawn: this one then changes nothing more.
-    ...(stored ? opened : notices),
+    // The version note below says what the store's line on an unknown pin says.
+    ...(stored ? opened : notices).filter((line) => !otherFhs || !line.startsWith('This editor does not know the target')),
     ...(targetProfile === 'epc' ? [PRODUCT_DATA_NOT_CHECKED] : []),
+    ...(otherFhs ? ['This check used the rules of HEM:FHS 1.0.0a7, not those of the version that the model uses, and did not check areal heat capacity. Open the model in Vulcan to check it with its own version.'] : []),
     ...(unreadDefaults ? [unreadDefaultsNote(unreadDefaults, 'working folder')] : []),
   ];
   const row = (severity: Severity) => (check: ModelCheck): ValidationRow => ({
@@ -160,7 +162,9 @@ export async function checkGeometryCsv(csvArg: string, profile?: CliModelProfile
     fieldKey: check.fieldKey,
     message: check.message,
   });
-  const rows = [...checks.issues.map(row('critical')), ...checks.warnings.map(row('warning'))];
+  // The versions of HEM:FHS take areal heat capacity on different scales, and 1.0.0a9 takes a number where 1.0.0a7 takes a class.
+  const rows = [...checks.issues.map(row('critical')), ...checks.warnings.map(row('warning'))]
+    .filter((found) => !otherFhs || found.fieldKey !== 'areal_heat_capacity');
   const { missingElements } = checks;
 
   const criticalRows = rows.filter((row) => row.severity === 'critical');
