@@ -27,8 +27,10 @@ Given a CSV, `convert` and `preflight` first read the defaults file its `Default
 current directory, and stop with "Defaults file not found" if it is missing; `--defaults <file>` overrides it.
 
 The CSV's target is its `TargetBundleId`: a HEM:EPC 0.13.2 pin is `--profile epc`, and a HEM:FHS 1.0.0a7 pin is FHS.
-A CSV with no pin is FHS, or Core when it has `ComplianceValidationEnabled,FALSE`. On another pin, `check` stops unless
-you give `--profile`. `convert` and `preflight` stop on another pin, and on a `--profile` that is not the pin's.
+A CSV with no pin is FHS, or Core when it has `ComplianceValidationEnabled,FALSE`. On a pin of
+another HEM:FHS version, `check` and `thermal-bridges` read the model as HEM:FHS. `check` then uses the rules of 1.0.0a7,
+leaves out areal heat capacity, and says so. `convert` and `preflight` stop on any other pin, and on a `--profile` that
+is not the pin's.
 
 `--profile epc` converts to HEM:EPC input instead of FHS input: a new build, or an existing
 building (HEMIE) when the CSV's Metadata has `IsExistingBuilding,TRUE`. EPC `preflight` is the

@@ -52,9 +52,9 @@ Commands:
 
   --profile core|fhs|epc selects the input. By default it is the CSV's TargetBundleId:
   epc for a HEM:EPC 0.13.2 pin, fhs for a HEM:FHS 1.0.0a7 pin. A CSV with no pin is FHS,
-  or core when it has ComplianceValidationEnabled,FALSE. On another pin, check stops
-  unless you give --profile; convert and preflight stop, and also on a --profile that is
-  not the pin's.
+  or core when it has ComplianceValidationEnabled,FALSE. On a pin of another
+  HEM:FHS version, check and thermal-bridges read the model as fhs, and check says so;
+  convert and preflight stop, and also on a --profile that is not the pin's.
   epc is HEM:EPC input: new build, or an existing building (HEMIE) when the CSV's
   Metadata states IsExistingBuilding,TRUE.
   version [--json]

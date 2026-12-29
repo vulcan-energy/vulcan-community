@@ -99,16 +99,30 @@ describe('vulcan-community commands', () => {
   });
 
   // The CSV's pin is its target for every command; --profile overrides it for check only.
-  itWithWasm('reads a HEM:EPC pin as the epc profile and refuses a pin it has no files for', async () => {
+  itWithWasm('reads a HEM:EPC pin as epc, and a pin of another HEM:FHS version as fhs in check and thermal-bridges, never in convert', async () => {
     const epcPinned = fileURLToPath(new URL('./fixtures/bungalow_box_bay.csv', import.meta.url));
     expect(readFileSync(epcPinned, 'utf8')).toMatch(/^TargetBundleId,python-epc-0\.13\.2-/m);
     expect(await checkGeometryCsv(epcPinned)).toEqual(await checkGeometryCsv(epcPinned, 'epc'));
     await expect(convertCsv(epcPinned, { profile: 'fhs' })).rejects.toThrow('(HEM:EPC 0.13.2). Leave out --profile, or give --profile epc.');
     const a9 = join(mkdtempSync(join(tmpdir(), 'vulcan-cli-')), 'a9.csv');
     writeFileSync(a9, readFileSync(fixture, 'utf8').replace(/^Metadata,.*\n/m, (row) => `${row}TargetBundleId,python-fhs-a9-918addad-b9b90138-v1,\n`));
-    await expect(checkGeometryCsv(a9)).rejects.toThrow('or give --profile fhs, core or epc to check it against that schema');
-    expect((await checkGeometryCsv(a9, 'fhs')).complianceValidationEnabled).toBe(true);
-    // convert and preflight refuse such a pin whatever --profile says, so their refusal names no flag.
+    // The MCP helper and the Analyst give check and thermal-bridges the model as it is: Vulcan pins each new one to its default HEM:FHS version.
+    const checked = await checkGeometryCsv(a9);
+    expect(checked).toMatchObject({ complianceValidationEnabled: true, opened: expect.arrayContaining([expect.stringContaining('rules of HEM:FHS 1.0.0a7')]) });
+    expect(checked.opened!.filter((line: string) => line.includes('areal heat capacity'))).toHaveLength(1);
+    const { counts, criticalIssues, warnings, opened } = await checkGeometryCsv(a9, 'fhs');
+    expect(checked).toMatchObject({ counts, criticalIssues, warnings, opened });
+    expect((await checkGeometryCsv(fixture, 'fhs')).opened ?? []).not.toContainEqual(expect.stringContaining('1.0.0a7'));
+    expect((await autoThermalBridges(a9)).proposals.length).toBe((await autoThermalBridges(fixture)).proposals.length);
+    // 1.0.0a9 takes a number for a partition, which the schema and scale of 1.0.0a7 refuse.
+    const numbered = join(mkdtempSync(join(tmpdir(), 'vulcan-cli-')), 'numbered.csv');
+    const partitions = readFileSync(fileURLToPath(new URL('./fixtures/two_storey_box_bay.csv', import.meta.url)), 'utf8')
+      .replace(/^TargetBundleId,.*\n/m, 'TargetBundleId,python-fhs-a9-918addad-b9b90138-v1,\n');
+    writeFileSync(numbered, partitions.replace('{""internal_partition_area_basis""', '{""areal_heat_capacity"":150000,""internal_partition_area_basis""'));
+    expect((await checkGeometryCsv(numbered)).criticalIssues.filter((row: { fieldKey?: string }) => row.fieldKey === 'areal_heat_capacity')).toEqual([]);
+    // convert and preflight need the version's own converter files.
+    await expect(convertCsv(a9, {})).rejects.toThrow('targets only');
+    await expect(convertCsv(a9, { profile: 'fhs' })).rejects.toThrow('targets only');
     expect(() => pinnedCliProfile('python-fhs-a9-918addad-b9b90138-v1')).toThrow(/targets only\. Use Vulcan to prepare this model\.$/);
   });
 
